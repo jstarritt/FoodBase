@@ -1,0 +1,319 @@
+<?php
+
+require 'basecontroller.php';
+require __DIR__ . '/../repositories/authenticationRepository.php';
+
+class authenticationController extends BaseController
+{
+    
+    private string $jwtSecret;
+    private string $issuer;
+    private string $audience;
+    private int $tokenLifetimeSeconds;
+    private AuthenticationRepository $auth;
+
+
+    public function __construct(array $config = [])
+    {        
+        parent::__construct($config);
+        $this->jwtSecret = $config['jwt']['secret'];
+        $this->issuer = $config['jwt']['issuer'];
+        $this->audience = $config['jwt']['audience'];
+        $this->tokenLifetimeSeconds = $config['jwt']['lifetime'];       
+        $this->auth = new AuthenticationRepository($config);
+    }
+
+    public function login(array $params = [], array $body = []): array
+    {
+
+        // Check for and throw if required vals are not present.
+        $username = $this->getValue($body, 'username', true, true);
+        $password = $this->getValue($body, 'password', true, true);
+
+        // Don't even bother going to the DB if username, password don't
+        // meet current requirements.
+        $error = $this->validateUsername($username);
+
+        if ($error !== null)
+        {
+            $this->auth->LogFailedAttempt(null, $username, 'Username fails basic validation');
+            $this->exitWithError(401);
+        }
+
+        $error = $this->validatePassword($password);
+
+        if ($error !== null)
+        {
+            $this->auth->LogFailedAttempt(null, $username, 'Password fails basic validation');
+            $this->exitWithError(401);
+        }
+
+        // Get enough user info so we can create a session
+        $userinfo = $this->auth->GetUserInfo($username);
+
+        if ($userinfo === null || $userinfo['password'] === null)
+        {
+            // Run a dummy verify to reduce username enumeration via timing.
+            password_verify($password, '$2y$12$C6UzMDM.H6dfI/f/IKcEe.O9fR8zY6fM9vDOMkMt2rt7NmBGG99nm');
+            $this->auth->LogFailedAttempt(null, $username, 'Username not found');
+            $this->exitWithError(401);
+        }
+
+        if (!password_verify($password, $userinfo['password']))      
+        {
+            $this->auth->LogFailedAttempt($userinfo['userid'], $username, 'Password incorrect');
+            $this->exitWithError(401);
+        }
+
+        // Prep Access Token
+  
+        $now = time();
+        $jti = $this->generateGUID();
+        $refreshtoken = $this->generateGUID();
+        $expirationTime = (new DateTime())->modify('+6 months')->format('Y-m-d H:i:s');
+
+        $payload = [
+            'iss' => $this->issuer,
+            'aud' => $this->audience,
+            'iat' => $now,
+            'nbf' => $now,
+            'exp' => $now + $this->tokenLifetimeSeconds,
+            'sub' => $userinfo['userguid'],
+            'jti' => $jti
+        ];
+
+        $token = $this->createJwt($payload);           
+
+        // Store token
+        $result = $this->auth->CreateSession($username, $userinfo['userid'], $jti, $refreshtoken, $expirationTime);
+    
+        if (!$result)
+            $this->exitWithError(500,'Internal Error .... Sorry');
+
+        return [
+            'access_token' => $token,
+            'expires' => $this->tokenLifetimeSeconds,
+            'refresh_token' => $refreshtoken
+        ];
+    }
+
+    public function refresh(array $params = [], array $body = []): ?array
+    {
+        // retrieve Bearer Token and validate its format
+        $token = $this->getBearerToken();
+
+        if ($token === null || trim($token) === "") 
+        {
+            $this->exitWithError(401);
+        }
+
+        $valid = $this->validateJwt($token, true);
+
+        if ($valid === null) 
+        {
+            $this->exitWithError(401);
+        }
+
+        $userguid = $valid['sub'];        
+        $jti = $valid['jti'];
+
+        // Get refresh token and validate it.
+
+        if (!isset($body['refresh_token']) || !$this->isValidGuid($body['refresh_token'])) 
+        {
+            $this->exitWithError(400);
+        }
+
+        $refreshtoken = $body['refresh_token'];
+
+        $tokeninfo = $this->auth-> getTokenInfo($userguid, $refreshtoken, $jti);
+
+        if ($tokeninfo === null) 
+        {
+            $this->exitWithError(401);
+        }
+
+        // Prep Access Token
+  
+        $now = time();
+        $newjti = $this->generateGUID();
+        $newrefreshtoken = $this->generateGUID();
+        $expirationTime = (new DateTime())->modify('+6 months')->format('Y-m-d H:i:s');
+
+        $payload = [
+            'iss' => $this->issuer,
+            'aud' => $this->audience,
+            'iat' => $now,
+            'nbf' => $now,
+            'exp' => $now + $this->tokenLifetimeSeconds,
+            'sub' => $userguid,
+            'jti' => $newjti
+        ];
+
+        $newtoken = $this->createJwt($payload);  
+        $success = $this->auth->RefreshSession($tokeninfo['tokenid'], $tokeninfo['userid'], $newjti, $newrefreshtoken, $expirationTime);
+
+        if (!$success)
+            $this->exitWithError(401);
+
+        return [
+            'access_token' => $newtoken,
+            'expires' => $this->tokenLifetimeSeconds,
+            'refresh_token' => $newrefreshtoken
+        ];
+    }
+
+    public function register(array $params = [], array $body = [])
+    {
+
+        $username = $this->getValue($body, 'username', true, true);
+        $password = $this->getValue($body, 'password', true, true);
+        $email = $this->getValue($body, 'email', true, true);
+
+        $error = $this->validateUsername($username);
+
+        if ($error !== null)
+            $this->exitWithError(400, $error);
+
+        $error = $this->validatePassword($password);
+
+        if ($error !== null)
+            $this->exitWithError(400, $error);
+
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL))
+            $this->exitWithError(400, 'Email address is not in a valid format');
+        
+        if (!$this->auth->IsUsernameAvailable($username))
+            $this->exitWithError(409,'Username is already in use.');
+
+        if (!$this->auth->IsEmailAvailable($email))
+            $this->exitWithError(409,'Email is already in use.');
+
+        $hashedpassword = password_hash($password, PASSWORD_DEFAULT);
+        $userguid = $this->generateGUID();   
+
+        if (!$this->auth->CreateUser($email, $username, $hashedpassword, $userguid))
+            $this->exitWithError(500,'A error occurred creating this user');
+
+        http_response_code(201);
+        exit;
+    }
+
+    private function validatePassword(string $password, bool $trim = true): ?string
+    {
+        if ($trim) {
+            $password = trim($password);
+        }
+
+        $policy = $this->config['passwordpolicy'];
+
+        $length = function_exists('mb_strlen')
+            ? mb_strlen($password)
+            : strlen($password);
+
+        if (isset($policy['min_length']) && $length < $policy['min_length']) {
+            return "Password must be at least {$policy['min_length']} characters.";
+        }
+
+        if (isset($policy['max_length']) && $length > $policy['max_length']) {
+            return "Password must not exceed {$policy['max_length']} characters.";
+        }
+
+        if (!empty($policy['mixed_case'])) {
+            if (!preg_match('/[a-z]/', $password) || !preg_match('/[A-Z]/', $password)) {
+                return "Password must contain both upper and lower case letters.";
+            }
+        }
+
+        if (!empty($policy['number_required']) && !preg_match('/[0-9]/', $password)) {
+            return "Password must contain at least one number.";
+        }
+
+        $allowedSpecial = $policy['special_characters'] ?? '';
+        $escapedSpecial = preg_quote($allowedSpecial, '/');
+
+        if (!empty($policy['special_character_required'])) {
+            if ($allowedSpecial === '' || !preg_match('/[' . $escapedSpecial . ']/', $password)) {
+                return "Password must contain at least one special character.";
+            }
+        }
+
+        if ($allowedSpecial !== '') {
+            if (!preg_match('/^[A-Za-z0-9' . $escapedSpecial . ']+$/', $password)) {
+                return "Password contains invalid characters.";
+            }
+        } else {
+            if (!preg_match('/^[A-Za-z0-9]+$/', $password)) {
+                return "Password contains invalid characters.";
+            }
+        }
+
+        return null;
+    }
+
+    private function validateUsername(string $username, bool $trim = true): ?string
+    {
+        if ($trim) {
+            $username = trim($username);
+        }
+
+        $policy = $this->config['usernamepolicy'];
+
+        $length = strlen($username);
+
+        if (isset($policy['min_length']) && $length < $policy['min_length']) {
+            return "Username must be at least {$policy['min_length']} characters.";
+        }
+
+        if (isset($policy['max_length']) && $length > $policy['max_length']) {
+            return "Username must not exceed {$policy['max_length']} characters.";
+        }
+
+        if (!ctype_alnum($username)) {
+            return "Username may only contain letters and numbers.";
+        }
+
+        if (!preg_match('/[A-Za-z]/', $username)) {
+            return "Username must contain at least one letter.";
+        }
+
+        return null;
+    }
+
+    private function createJwt(array $payload): string
+    {
+        $header = [
+            'alg' => 'HS256',
+            'typ' => 'JWT'
+        ];
+
+        $headerEncoded = $this->base64UrlEncode(json_encode($header, JSON_UNESCAPED_SLASHES));
+        $payloadEncoded = $this->base64UrlEncode(json_encode($payload, JSON_UNESCAPED_SLASHES));
+
+        $signature = hash_hmac(
+            'sha256',
+            $headerEncoded . '.' . $payloadEncoded,
+            $this->jwtSecret,
+            true
+        );
+
+        $signatureEncoded = $this->base64UrlEncode($signature);
+
+        return $headerEncoded . '.' . $payloadEncoded . '.' . $signatureEncoded;
+    }
+
+    private function base64UrlEncode(string $value): string
+    {
+        return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
+    }
+
+    private function generateGUID() {
+        $data = random_bytes(16);
+        // Set version to 0100 (UUID v4) and variant to 10 (RFC 4122)
+        $data[6] = chr(ord($data[6]) & 0x0f | 0x40);
+        $data[8] = chr(ord($data[8]) & 0x3f | 0x80);
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
+    }
+}
+
+?>
