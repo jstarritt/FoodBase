@@ -77,16 +77,41 @@ abstract class BaseController
     protected function getAuthorizationHeader(): ?string
     {
         // getallheaders() is not always available depending on the PHP environment
-        $headers = function_exists('getallheaders') ? getallheaders() : [];
+        if (function_exists('getallheaders')) {
+            $headers = getallheaders();
 
-        // Look for Authorization header (case-insensitive)
-        foreach ($headers as $key => $value) {
-            if (strcasecmp($key, 'Authorization') === 0) {
-                return $value;
+            foreach ($headers as $key => $value) {
+                if (strcasecmp($key, 'Authorization') === 0) {
+                    $value = trim((string)$value);
+                    return $value !== '' ? $value : null;
+                }
             }
         }
 
-        // Authorization header not present
+        // Common CGI/FastCGI location for Authorization
+        if (!empty($_SERVER['HTTP_AUTHORIZATION'])) {
+            $value = trim((string)$_SERVER['HTTP_AUTHORIZATION']);
+            return $value !== '' ? $value : null;
+        }
+
+        // Common Apache rewrite fallback
+        if (!empty($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+            $value = trim((string)$_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
+            return $value !== '' ? $value : null;
+        }
+
+        // Extra fallback for some Apache environments
+        if (function_exists('apache_request_headers')) {
+            $headers = apache_request_headers();
+
+            foreach ($headers as $key => $value) {
+                if (strcasecmp($key, 'Authorization') === 0) {
+                    $value = trim((string)$value);
+                    return $value !== '' ? $value : null;
+                }
+            }
+        }
+
         return null;
     }
 
@@ -114,7 +139,7 @@ abstract class BaseController
         return preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i', $value) === 1;
     }
 
-    protected function validateJwt(string $token, bool $ignoreExpiry = false): ?array
+    protected function validateJwt(string $token): ?array
     {
         // Shared signing secret used to validate token signature
         $secret = $this->config['jwt']['secret'];
@@ -217,11 +242,8 @@ abstract class BaseController
         }
 
         // Reject expired tokens
-        if (!$ignoreExpiry) 
-        {
-            if (isset($payload['exp']) && $payload['exp'] < ($now - $leeway)) {
-                return null;
-            }
+        if (isset($payload['exp']) && $payload['exp'] < ($now - $leeway)) {
+            return null;
         }
 
         // Token is valid; return payload claims
@@ -244,7 +266,12 @@ abstract class BaseController
     }
 
 
-    protected function requireAuth(): array
+    // $sessionCheck is a callable(string $jti, string $userguid): bool
+    // It is required when strict_token_validation is enabled, and ignored otherwise.
+    // Controllers pass their own repository's IsSessionValid so BaseController
+    // stays decoupled from any specific repository.
+    // Example: fn($jti, $sub) => $this->repo->IsSessionValid($jti, $sub)
+    protected function requireAuth(?callable $sessionCheck = null): array
     {
         // Extract bearer token from Authorization header
         $token = $this->getBearerToken();
@@ -255,16 +282,23 @@ abstract class BaseController
             exit;
         }
 
-        // Validate token
+        // Validate token signature, expiry, claims
         $claims = $this->validateJwt($token);
 
-        // Reject request if token validation fails
         if ($claims === null) {
             http_response_code(401);
             exit;
         }
 
-        // Return validated claims to the controller
+        // Optionally verify the token is still active in the database.
+        // Closes the revocation window but costs one DB query per request.
+        if ($this->config['jwt']['strict_token_validation'] ?? false) {
+            if ($sessionCheck === null || !$sessionCheck($claims['jti'], $claims['sub'])) {
+                http_response_code(401);
+                exit;
+            }
+        }
+
         return $claims;
     }
 }

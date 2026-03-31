@@ -1,0 +1,50 @@
+# ---------------------------------------------------------------------------
+# SETUP
+#
+# Copy this file to .htaccess in the same directory and adjust as needed.
+# .htaccess is gitignored so local changes are not accidentally committed.
+# ---------------------------------------------------------------------------
+
+RewriteEngine On
+
+# ---------------------------------------------------------------------------
+# Environment
+#
+# Sets the application environment. Use 'development' locally for verbose
+# error responses. Set to 'production' on live servers, or remove the line
+# entirely (the code defaults to 'production' when APP_ENV is not set).
+# ---------------------------------------------------------------------------
+
+SetEnv APP_ENV production
+
+# ---------------------------------------------------------------------------
+# Authorization header forwarding
+#
+# On some PHP environments (CGI, FastCGI, certain shared hosts) the
+# Authorization header is stripped before it reaches PHP. The two directives
+# below ensure it is preserved and available to PHP code.
+#
+# SetEnvIf requires mod_setenvif (enabled on most hosts that support .htaccess).
+# The RewriteRule below it is a belt-and-braces fallback using mod_rewrite,
+# which is already required by this file.
+# ---------------------------------------------------------------------------
+
+# Primary: mod_setenvif approach
+SetEnvIf Authorization "(.*)" HTTP_AUTHORIZATION=$1
+
+# Fallback: mod_rewrite approach (also sets REDIRECT_HTTP_AUTHORIZATION,
+# which the PHP code checks as a secondary location)
+RewriteCond %{HTTP:Authorization} ^(.+)$
+RewriteRule ^ - [E=HTTP_AUTHORIZATION:%1]
+
+# ---------------------------------------------------------------------------
+# Routing
+#
+# Route all requests that do not map to a real file or directory through
+# index.php so the PHP router can handle them.
+# ---------------------------------------------------------------------------
+
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+
+RewriteRule ^ index.php [QSA,L]

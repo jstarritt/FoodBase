@@ -1,6 +1,9 @@
 <?php
 
-define('APP_ENV', 'development');
+// Safe default is production — verbose errors are off unless explicitly overridden.
+// Set APP_ENV=development in .htaccess (or the server environment) to enable
+// detailed error responses during local development.
+define('APP_ENV', getenv('APP_ENV') ?: 'production');
 
 // Secrets file lives one level above this directory (outside the web root).
 // On shared hosting this is typically /home/username/ while the API sits
@@ -23,7 +26,13 @@ return [
         'secret'   => $secrets['jwt_secret'],
         'issuer'   => 'list-api',
         'audience' => 'list-api-client',
-        'lifetime' => 3600
+        'lifetime' => 3600,
+
+        // When true, every authenticated request checks the database to confirm
+        // the token is still active (not logged out or revoked). This closes the
+        // window between logout and access-token expiry at the cost of one extra
+        // DB query per request. Set to false to rely on token expiry alone.
+        'strict_token_validation' => false
     ],
 
     'database' => [
@@ -46,6 +55,36 @@ return [
         'number_required' => true,
         'special_character_required' => true,
         'special_characters' => '!@#$%^&*()_+-=|?[]{}' 
+    ],
+
+    'loginthrottle' => [
+
+        // Number of failures within window_minutes before the account is throttled.
+        'max_attempts' => 5,
+
+        // Rolling window in minutes used to count failures against max_attempts.
+        'window_minutes' => 15,
+
+        // Escalating lockout durations in minutes.
+        // 1st lockout = 30 min, 2nd = 2 hours, 3rd and beyond = 24 hours.
+        // Add more entries to extend the escalation ladder.
+        'lockout_durations' => [30, 120, 1440],
+
+        // How far back (in hours) to look when counting prior lockouts for
+        // escalation tier selection. Lockouts older than this are forgotten.
+        'lockout_count_window_hours' => 24,
+
+        // Maximum number of active sessions a user may have simultaneously.
+        // Attempting to log in beyond this cap returns 429. Legitimate users
+        // rarely need more than a handful; keeps session table bounded and
+        // limits damage from a compromised but valid credential.
+        'max_active_sessions' => 10,
+
+        // Maximum number of successful logins allowed within success_window_minutes.
+        // Catches credential stuffing that succeeds and retry-loop client bugs.
+        'max_successful_logins' => 5,
+        'success_window_minutes' => 10
+
     ]
 
 ];

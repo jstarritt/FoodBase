@@ -59,14 +59,48 @@ class authenticationController extends BaseController
             $this->exitWithError(401);
         }
 
+        // Check if the account is currently throttled.
+        // Do not log another failure — the throttle is already in place and
+        // recording extra attempts would pollute the escalation counter.
+        $throttle = $this->config['loginthrottle'];
+        if ($userinfo['loginforbiddenuntil'] !== null && strtotime($userinfo['loginforbiddenuntil']) > time())
+        {
+            $this->exitWithError(401);
+        }
+
         if (!password_verify($password, $userinfo['password']))      
         {
             $this->auth->LogFailedAttempt($userinfo['userid'], $username, 'Password incorrect');
+
+            // Re-count failures after logging this one, then throttle if over threshold.
+            $failCount = $this->auth->GetRecentFailureCount($userinfo['userid'], (int)$throttle['window_minutes']);
+
+            if ($failCount >= (int)$throttle['max_attempts'])
+            {
+                // How many prior lockouts in the lookback window determines the duration tier.
+                $priorLockouts = $this->auth->GetLockoutCount($userinfo['userid'], (int)$throttle['lockout_count_window_hours']);
+                $durations = $throttle['lockout_durations'];
+                $minutes = $durations[min($priorLockouts, count($durations) - 1)];
+
+                $this->auth->ApplyThrottle($userinfo['userid'], $minutes);
+                $this->auth->LogFailedAttempt($userinfo['userid'], $username, "Throttled for {$minutes} minutes");
+            }
+
             $this->exitWithError(401);
         }
 
         // Prep Access Token
-  
+
+        // Enforce max active sessions before creating a new one.
+        $activeSessions = $this->auth->GetActiveSessionCount($userinfo['userid']);
+        if ($activeSessions >= (int)$throttle['max_active_sessions'])
+            $this->exitWithError(429, 'Maximum active sessions reached');
+
+        // Enforce successful login rate to catch credential stuffing and client retry loops.
+        $recentSuccess = $this->auth->GetRecentSuccessCount($userinfo['userid'], (int)$throttle['success_window_minutes']);
+        if ($recentSuccess >= (int)$throttle['max_successful_logins'])
+            $this->exitWithError(429, 'Login rate limit exceeded');
+
         $now = time();
         $jti = $this->generateGUID();
         $refreshtoken = $this->generateGUID();
@@ -99,42 +133,27 @@ class authenticationController extends BaseController
 
     public function refresh(array $params = [], array $body = []): ?array
     {
-        // retrieve Bearer Token and validate its format
-        $token = $this->getBearerToken();
-
-        if ($token === null || trim($token) === "") 
-        {
-            $this->exitWithError(401);
-        }
-
-        $valid = $this->validateJwt($token, true);
-
-        if ($valid === null) 
-        {
-            $this->exitWithError(401);
-        }
-
-        $userguid = $valid['sub'];        
-        $jti = $valid['jti'];
-
-        // Get refresh token and validate it.
-
-        if (!isset($body['refresh_token']) || !$this->isValidGuid($body['refresh_token'])) 
+        // Validate refresh token from request body — this is the only credential
+        // required. Per RFC 6749 the client does not send the old access token.
+        if (!isset($body['refresh_token']) || !$this->isValidGuid($body['refresh_token']))
         {
             $this->exitWithError(400);
         }
 
         $refreshtoken = $body['refresh_token'];
 
-        $tokeninfo = $this->auth-> getTokenInfo($userguid, $refreshtoken, $jti);
+        // Look up the session by refresh token alone.
+        // The database row supplies userid and userguid; we do not need the
+        // old access token for anything.
+        $tokeninfo = $this->auth->getTokenInfo($refreshtoken);
 
-        if ($tokeninfo === null) 
+        if ($tokeninfo === null)
         {
             $this->exitWithError(401);
         }
 
-        // Prep Access Token
-  
+        // Prep new access token
+
         $now = time();
         $newjti = $this->generateGUID();
         $newrefreshtoken = $this->generateGUID();
@@ -146,11 +165,11 @@ class authenticationController extends BaseController
             'iat' => $now,
             'nbf' => $now,
             'exp' => $now + $this->tokenLifetimeSeconds,
-            'sub' => $userguid,
+            'sub' => $tokeninfo['userguid'],
             'jti' => $newjti
         ];
 
-        $newtoken = $this->createJwt($payload);  
+        $newtoken = $this->createJwt($payload);
         $success = $this->auth->RefreshSession($tokeninfo['tokenid'], $tokeninfo['userid'], $newjti, $newrefreshtoken, $expirationTime);
 
         if (!$success)
@@ -161,6 +180,27 @@ class authenticationController extends BaseController
             'expires' => $this->tokenLifetimeSeconds,
             'refresh_token' => $newrefreshtoken
         ];
+    }
+
+    public function logout(array $params = [], array $body = []): void
+    {
+        // Require a valid, unexpired access token to identify the session.
+        // Pass IsSessionValid so strict_token_validation mode works correctly —
+        // a revoked token must not be usable to trigger a second logout.
+        $claims = $this->requireAuth(
+            fn($jti, $userguid) => $this->auth->IsSessionValid($jti, $userguid)
+        );
+
+        $jti = $claims['jti'];
+        $userguid = $claims['sub'];
+
+        // Mark the matching token row inactive.
+        // Returns false if the session was already revoked (row not found or already inactive).
+        if (!$this->auth->RevokeSession($jti, $userguid))
+            $this->exitWithError(401);
+
+        http_response_code(204);
+        exit;
     }
 
     public function register(array $params = [], array $body = [])

@@ -81,6 +81,7 @@ $routes = [
     'POST' => [
         '/api/authentication/login' => ['controller' => 'authentication', 'action' => 'login'],
         '/api/authentication/refresh' => ['controller' => 'authentication', 'action' => 'refresh'],
+        '/api/authentication/logout' => ['controller' => 'authentication', 'action' => 'logout'],
         '/api/authentication/register' => ['controller' => 'authentication', 'action' => 'register']
     ],
     'GET' => [

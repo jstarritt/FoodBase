@@ -1,0 +1,6 @@
+# Never commit real credentials
+/conf.secrets.php
+
+# .htaccess is environment-specific. Copy .htaccess.example to .htaccess
+# and adjust APP_ENV and any other settings for your environment.
+/api/.htaccess
