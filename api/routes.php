@@ -12,5 +12,5 @@
  */
 
 return [
-    '/api/ping' => 'Ping'
+    '/api/sample' => 'Sample'
 ];

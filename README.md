@@ -107,7 +107,7 @@ Prefix mapping is defined in `api/routes.php` and merged with mandatory auth rou
 Current controller prefixes:
 
 - `/api/authentication` -> `AuthenticationController`
-- `/api/ping` -> `PingController`
+- `/api/sample` -> `SampleController`
 
 Each controller action declares:
 
@@ -201,26 +201,67 @@ Content-Type: application/json
 }
 ```
 
-### Authenticated Ping
+### Sample Controller Status
 
 ```http
-GET /api/ping
-Authorization: Bearer <access_token>
+GET /api/sample
 ```
 
 Example response:
 
 ```json
 {
-  "status": "pingpingping",
-  "timestamp": 1712800000
+  "controller": "SampleController",
+  "purpose": "sample/test",
+  "message": "Controller wiring is working",
+  "timestamp": 1712800000,
+  "tips": [
+    "Use $this->getValue(...) for required fields",
+    "Use $this->exitWithError(...) for explicit failures",
+    "Set action auth=true when JWT is required"
+  ]
 }
 ```
 
-### Parameterized Ping
+### Parameterized Sample
 
 ```http
-GET /api/ping/pong/Alice
+GET /api/sample/hello/Alice
+```
+
+Example response:
+
+```json
+{
+  "greeting": "Hello Alice",
+  "param_name": "Alice"
+}
+```
+
+### Body Validation Sample
+
+```http
+POST /api/sample/echo
+Content-Type: application/json
+
+{
+  "message": "Testing sample endpoint"
+}
+```
+
+Example response:
+
+```json
+{
+  "received": "Testing sample endpoint",
+  "length": 23
+}
+```
+
+### Authenticated Sample
+
+```http
+GET /api/sample/whoami
 Authorization: Bearer <access_token>
 ```
 
@@ -228,7 +269,12 @@ Example response:
 
 ```json
 {
-  "name": "Alice"
+  "message": "Authenticated request accepted",
+  "claims": {
+    "sub": "<user-guid>",
+    "jti": "<token-guid>",
+    "exp": 1712803600
+  }
 }
 ```
 

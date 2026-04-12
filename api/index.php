@@ -146,7 +146,7 @@ if ($parentPath !== '' && str_starts_with($uri, $parentPath)) {
 // Ensure leading slash
 $uri = '/' . ltrim($uri, '/');
 
-// Remove trailing slash so /api/ping and /api/ping/ are treated the same
+// Remove trailing slash so /api/sample and /api/sample/ are treated the same
 $uri = rtrim($uri, '/');
 
 // If URI becomes empty, treat it as root
@@ -232,7 +232,7 @@ foreach ($routes as $prefix => $name) {
     if (stripos($uri, $prefix) === 0) {
         $prefixLength = strlen($prefix);
 
-        // Require a path boundary so '/api/ping' does not match '/api/pingevil'
+        // Require a path boundary so '/api/sample' does not match '/api/sampleevil'
         $isExactMatch = strlen($uri) === $prefixLength;
         $hasBoundarySlash = isset($uri[$prefixLength]) && $uri[$prefixLength] === '/';
 
