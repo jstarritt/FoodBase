@@ -3,7 +3,7 @@
 require_once __DIR__ . '/basecontroller.php';
 require_once __DIR__ . '/../repositories/authenticationRepository.php';
 
-class authenticationController extends BaseController
+class AuthenticationController extends BaseController
 {
     // Action registry — single source of truth for URI, HTTP method, and auth per action
     protected array $actions = [
@@ -137,7 +137,7 @@ class authenticationController extends BaseController
         $result = $this->auth->CreateSession($username, $userinfo['userid'], $jti, $refreshtoken, $expirationTime);
     
         if (!$result)
-            $this->exitWithError(500,'Internal Error .... Sorry');
+            $this->exitWithError(500, 'Session could not be created');
 
         return [
             'access_token' => $token,
@@ -146,7 +146,7 @@ class authenticationController extends BaseController
         ];
     }
 
-    public function refresh(array $params = [], array $body = []): ?array
+    public function refresh(array $params = [], array $body = []): array
     {
         // Validate refresh token from request body — this is the only credential
         // required. Per RFC 6749 the client does not send the old access token.
@@ -224,7 +224,7 @@ class authenticationController extends BaseController
         exit;
     }
 
-    public function register(array $params = [], array $body = [])
+    public function register(array $params = [], array $body = []): void
     {
 
         $username = $this->getValue($body, 'username', true, true);
@@ -254,7 +254,7 @@ class authenticationController extends BaseController
         $userguid = $this->generateGUID();   
 
         if (!$this->auth->CreateUser($email, $username, $hashedpassword, $userguid))
-            $this->exitWithError(500,'A error occurred creating this user');
+            $this->exitWithError(500,'An error occurred creating this user');
 
         http_response_code(201);
         exit;
@@ -368,7 +368,7 @@ class authenticationController extends BaseController
         return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
     }
 
-    private function generateGUID() {
+    private function generateGUID(): string {
         $data = random_bytes(16);
         // Set version to 0100 (UUID v4) and variant to 10 (RFC 4122)
         $data[6] = chr(ord($data[6]) & 0x0f | 0x40);

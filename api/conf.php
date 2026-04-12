@@ -47,6 +47,20 @@ return [
         'port'     => $secrets['db_port']
     ],
 
+    'logging' => [
+        'enabled' => true,
+        'stacktrace_in_production' => false,
+
+        // Probabilistic log cleanup. On each request there is a 1-in-(100/probability)
+        // chance that purge_apilogs() is called to remove old rows.
+        // probability: integer percentage (1 = 1%, 100 = every request, 0 = disabled).
+        'purge' => [
+            'enabled'     => true,
+            'keep_days'   => 30,
+            'probability' => 1
+        ]
+    ],
+
     'usernamepolicy' => [
         'min_length' => 8,
         'max_length' => 30

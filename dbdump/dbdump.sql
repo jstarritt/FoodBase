@@ -16,6 +16,40 @@
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
 
 --
+-- Table structure for table `apilogs`
+--
+
+DROP TABLE IF EXISTS `apilogs`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `apilogs` (
+  `logid` bigint NOT NULL AUTO_INCREMENT,
+  `createdutc` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `level` varchar(10) NOT NULL,
+  `category` varchar(50) NOT NULL,
+  `message` varchar(1000) NOT NULL,
+  `exceptiontype` varchar(255) DEFAULT NULL,
+  `stacktrace` longtext,
+  `requestid` char(36) DEFAULT NULL,
+  `method` varchar(10) DEFAULT NULL,
+  `path` varchar(255) DEFAULT NULL,
+  `statuscode` smallint DEFAULT NULL,
+  `userid` int DEFAULT NULL,
+  `userguid` char(36) DEFAULT NULL,
+  `ipaddress` varchar(45) DEFAULT NULL,
+  `contextjson` longtext,
+  PRIMARY KEY (`logid`),
+  KEY `ix_apilogs_createdutc` (`createdutc`),
+  KEY `ix_apilogs_level_createdutc` (`level`,`createdutc`),
+  KEY `ix_apilogs_requestid` (`requestid`),
+  KEY `ix_apilogs_status_createdutc` (`statuscode`,`createdutc`),
+  KEY `ix_apilogs_userguid_createdutc` (`userguid`,`createdutc`),
+  KEY `ix_apilogs_userid` (`userid`),
+  CONSTRAINT `fk_apilogs_userid` FOREIGN KEY (`userid`) REFERENCES `users` (`userid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
 -- Table structure for table `loginattempts`
 --
 
@@ -33,7 +67,7 @@ CREATE TABLE `loginattempts` (
   PRIMARY KEY (`attemptid`),
   KEY `fk_loginattempts_userid` (`userid`),
   CONSTRAINT `fk_loginattempts_userid` FOREIGN KEY (`userid`) REFERENCES `users` (`userid`)
-) ENGINE=InnoDB AUTO_INCREMENT=49 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=53 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -82,7 +116,7 @@ CREATE TABLE `usertokens` (
   UNIQUE KEY `jti_UNIQUE` (`jti`),
   KEY `fk_usertokens_userid` (`userid`),
   CONSTRAINT `fk_usertokens_userid` FOREIGN KEY (`userid`) REFERENCES `users` (`userid`)
-) ENGINE=InnoDB AUTO_INCREMENT=70 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=75 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
@@ -94,4 +128,4 @@ CREATE TABLE `usertokens` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-03-30 23:09:30
+-- Dump completed on 2026-04-11 22:19:08

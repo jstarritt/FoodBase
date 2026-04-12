@@ -26,34 +26,16 @@ abstract class BaseRepository
             $config['database']['database']
         );
 
-        try {
-            $db = new PDO($dsn, $config['database']['username'], $config['database']['password'], [
-                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES   => false,
-            ]);
+        $db = new PDO($dsn, $config['database']['username'], $config['database']['password'], [
+            PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES   => false,
+        ]);
 
-            return $db;
-
-        } catch (PDOException $e) {
-            http_response_code(503);
-            echo json_encode(['error' => 'Service unavailable']);
-            exit;
-        }
+        return $db;
     }
 
-    protected function IsSessionValid(string $jti, string $userguid): bool 
-    {
-        $stmt = $this->db->prepare("SELECT users.userid FROM users join usertokens on users.userid = usertokens.userid WHERE userguid = :userguid and jti = :jti and users.isactive = 1 and usertokens.isactive = 1 and usertokens.refresheddate is null and usertokens.expires > NOW()");
-        $stmt->execute([
-            'userguid' => $userguid, 
-            'jti' => $jti
-            ]);
-
-        $userid = $stmt->fetchColumn();
-
-        return $userid !== false;
-    }
 }
+
 
 ?>

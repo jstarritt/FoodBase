@@ -3,23 +3,113 @@
 // Always return JSON responses from this API
 header('Content-Type: application/json');
 
-// Guardrail for uncaught exceptions: never leak internal details in production.
-$appEnv = getenv('APP_ENV') ?: 'production';
-set_exception_handler(function (Throwable $e) use ($appEnv) {
-    $status = $e instanceof PDOException ? 503 : 500;
-    http_response_code($status);
+require_once __DIR__ . '/repositories/apiLogRepository.php';
 
-    if ($appEnv === 'development') {
-        echo json_encode([
-            'error' => $e->getMessage()
-        ]);
-    } else {
-        echo json_encode([
-            'error' => $status === 503 ? 'Service unavailable' : 'Internal server error'
-        ]);
+// Per-request correlation id used in both client error responses and logs.
+$requestId = bin2hex(random_bytes(16));
+$logger = null;
+$config = null;
+
+// Safe environment default.
+$appEnv = getenv('APP_ENV') ?: 'production';
+$isDevelopment = $appEnv === 'development';
+
+// Never display raw runtime errors in production.
+ini_set('display_errors', $isDevelopment ? '1' : '0');
+
+$buildErrorResponse = function (int $status, string $defaultMessage, ?Throwable $e = null) use (&$isDevelopment, &$requestId): array {
+    if ($isDevelopment && $e !== null) {
+        return [
+            'error' => $e->getMessage(),
+            'request_id' => $requestId
+        ];
     }
 
+    return [
+        'error' => $defaultMessage,
+        'request_id' => $requestId
+    ];
+};
+
+$logRuntimeError = function (
+    string $category,
+    string $message,
+    int $status,
+    ?Throwable $e = null,
+    array $extraContext = []
+) use (&$logger, &$requestId, &$isDevelopment): void {
+    $baseContext = [
+        'requestid' => $requestId,
+        'method' => $_SERVER['REQUEST_METHOD'] ?? null,
+        'path' => parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?? '/',
+        'statuscode' => $status,
+        'ipaddress' => trim((string)($_SERVER['REMOTE_ADDR'] ?? '')),
+        'exceptiontype' => $e ? get_class($e) : null,
+        'stacktrace' => ($isDevelopment && $e !== null) ? $e->getTraceAsString() : null,
+        'context' => $extraContext
+    ];
+
+    if ($logger !== null) {
+        $logger->LogEvent('error', $category, $message, $baseContext);
+        return;
+    }
+
+    error_log(json_encode([
+        'category' => $category,
+        'message' => $message,
+        'request_id' => $requestId,
+        'status' => $status
+    ], JSON_UNESCAPED_SLASHES));
+};
+
+set_exception_handler(function (Throwable $e) use (&$buildErrorResponse, &$logRuntimeError): void {
+    $status = $e instanceof PDOException ? 503 : 500;
+    $safeMessage = $status === 503 ? 'Service unavailable' : 'Internal server error';
+
+    $logRuntimeError('exception', $e->getMessage(), $status, $e);
+
+    http_response_code($status);
+    echo json_encode($buildErrorResponse($status, $safeMessage, $e));
     exit;
+});
+
+set_error_handler(function (int $severity, string $message, string $file, int $line) use (&$logRuntimeError): bool {
+    if (!(error_reporting() & $severity)) {
+        return false;
+    }
+
+    $status = 500;
+    $logRuntimeError('php_error', $message, $status, null, [
+        'severity' => $severity,
+        'file' => $file,
+        'line' => $line
+    ]);
+
+    throw new ErrorException($message, 0, $severity, $file, $line);
+});
+
+register_shutdown_function(function () use (&$buildErrorResponse, &$logRuntimeError): void {
+    $error = error_get_last();
+    if ($error === null) {
+        return;
+    }
+
+    $fatalTypes = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR];
+    if (!in_array($error['type'], $fatalTypes, true)) {
+        return;
+    }
+
+    $status = 500;
+    $logRuntimeError('fatal', $error['message'], $status, null, [
+        'severity' => $error['type'],
+        'file' => $error['file'],
+        'line' => $error['line']
+    ]);
+
+    if (!headers_sent()) {
+        http_response_code($status);
+        echo json_encode($buildErrorResponse($status, 'Internal server error'));
+    }
 });
 
 
@@ -94,9 +184,39 @@ if ($rawBody !== false && trim($rawBody) !== '') {
 }
 
 
+// Load configuration so APP_ENV is defined and the logger is available during routing
+$config = require __DIR__ . '/conf.php';
+
+// Prefer APP_ENV defined in conf.php when available.
+$isDevelopment = (defined('APP_ENV') ? APP_ENV : $appEnv) === 'development';
+ini_set('display_errors', $isDevelopment ? '1' : '0');
+
+if (($config['logging']['enabled'] ?? true) === true) {
+    $logger = new ApiLogRepository($config);
+
+    $purgeConfig = $config['logging']['purge'] ?? [];
+    if (($purgeConfig['enabled'] ?? false) === true) {
+        $keepDays    = max(1, (int)($purgeConfig['keep_days']   ?? 30));
+        $probability = max(0, min(100, (int)($purgeConfig['probability'] ?? 1)));
+
+        if ($probability > 0) {
+            register_shutdown_function(function () use ($logger, $keepDays, $probability): void {
+                if (random_int(1, 100) <= $probability) {
+                    // Flush response to client before running cleanup (FPM only)
+                    if (function_exists('fastcgi_finish_request')) {
+                        fastcgi_finish_request();
+                    }
+                    $logger->PurgeLogs($keepDays);
+                }
+            });
+        }
+    }
+}
+
+
 // Mandatory controller prefix — authentication is always available
 $routes = [
-    '/api/authentication' => 'authentication'
+    '/api/authentication' => 'Authentication'
 ];
 
 // Load optional controller prefixes and merge
@@ -126,17 +246,20 @@ foreach ($routes as $prefix => $name) {
 }
 
 if ($controllerName === null) {
+    $logger?->LogEvent('warning', 'routing', 'Route not found', [
+        'requestid'  => $requestId,
+        'method'     => $requestMethod,
+        'path'       => $uri,
+        'statuscode' => 404,
+        'ipaddress'  => trim((string)($_SERVER['REMOTE_ADDR'] ?? ''))
+    ]);
     http_response_code(404);
     echo json_encode(['error' => 'Route not found']);
     exit;
 }
 
-
-// Load configuration first so APP_ENV is defined before any controller code runs
-$config = require __DIR__ . '/conf.php';
-
 // Load the controller file
-require_once __DIR__ . '/controllers/' . $controllerName . '.php';
+require_once __DIR__ . '/controllers/' . strtolower($controllerName) . '.php';
 
 // Instantiate and dispatch — URI matching, method validation, auth, and response are handled in the controller
 $instance = new ($controllerName . 'Controller')($config);

@@ -2,7 +2,7 @@
 
 require_once __DIR__ . '/basecontroller.php';
 
-class pingController extends BaseController
+class PingController extends BaseController
 {
     protected array $actions = [
         'ping' => ['uri' => '/api/ping',             'methods' => ['GET'], 'auth' => true],

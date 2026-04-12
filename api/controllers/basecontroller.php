@@ -19,13 +19,13 @@ abstract class BaseController
         $this->config = $config;
     }
     
-    protected function exitWithError(int $httpcode, string $error = "") 
+    protected function exitWithError(int $httpcode, string $error = ""): never
     {
         http_response_code($httpcode);
 
-        if (APP_ENV === 'development' && $error !== "")
-            echo json_encode(['error' => $error]);
-        
+        $body = (APP_ENV === 'development' && $error !== '') ? ['error' => $error] : new stdClass();
+        echo json_encode($body);
+
         exit;
     }
 
@@ -292,24 +292,21 @@ abstract class BaseController
 
         // Reject request if no token is present
         if ($token === null) {
-            http_response_code(401);
-            exit;
+            $this->exitWithError(401);
         }
 
         // Validate token signature, expiry, claims
         $claims = $this->validateJwt($token);
 
         if ($claims === null) {
-            http_response_code(401);
-            exit;
+            $this->exitWithError(401);
         }
 
         // API-wide strict mode: validate token session state in the database.
         // This closes the revocation window at the cost of one extra DB query.
         if ($this->config['jwt']['strict_token_validation'] ?? false) {
             if (!$this->getSessionRepository()->IsSessionValid($claims['jti'], $claims['sub'])) {
-                http_response_code(401);
-                exit;
+                $this->exitWithError(401);
             }
         }
 
@@ -371,6 +368,14 @@ abstract class BaseController
 
         // URI not matched by any action in this controller
         if ($matchedAction === null) {
+            global $logger, $requestId;
+            $logger?->LogEvent('warning', 'routing', 'Route not found', [
+                'requestid'  => $requestId,
+                'method'     => $requestMethod,
+                'path'       => $uri,
+                'statuscode' => 404,
+                'ipaddress'  => trim((string)($_SERVER['REMOTE_ADDR'] ?? ''))
+            ]);
             http_response_code(404);
             echo json_encode(['error' => 'Route not found']);
             exit;
@@ -381,6 +386,14 @@ abstract class BaseController
 
         // Return 405 if the HTTP method is not allowed for this action
         if (!in_array($requestMethod, $allowedMethods, true)) {
+            global $logger, $requestId;
+            $logger?->LogEvent('warning', 'routing', 'Method not allowed', [
+                'requestid'  => $requestId,
+                'method'     => $requestMethod,
+                'path'       => $uri,
+                'statuscode' => 405,
+                'ipaddress'  => trim((string)($_SERVER['REMOTE_ADDR'] ?? ''))
+            ]);
             sort($allowedMethods);
             http_response_code(405);
             header('Allow: ' . implode(', ', $allowedMethods));
