@@ -47,6 +47,12 @@ dbdump/dbdump.sql
 mysql -u your_user -p your_database < dbdump/dbdump.sql
 ```
 
+Apply the standalone registration migration after the base schema import:
+
+```bash
+mysql -u your_user -p your_database < dbdump/registration_verification_migration.sql
+```
+
 2. Copy secrets template and set real values:
 
 ```bash
@@ -84,6 +90,15 @@ Important sections:
 - `usernamepolicy`
 - `passwordpolicy`
 - `loginthrottle`
+- `registration`
+  - `public_enabled`
+  - `verification_code_length`
+  - `verification_code_ttl_minutes`
+  - `resend_cooldown_seconds`
+  - `throttle.enabled`
+  - `throttle.max_attempts_per_ip`, `throttle.ip_window_minutes`
+  - `throttle.max_attempts_per_email`, `throttle.email_window_minutes`
+  - `mail.from_address`, `mail.from_name`, `mail.verification_subject`
 
 ## Routes and Controllers
 
@@ -117,7 +132,41 @@ Content-Type: application/json
 }
 ```
 
-Success: `201 Created` (empty body)
+Behavior:
+
+- When `registration.public_enabled` is `false`, the endpoint returns a generic `403 Forbidden` response.
+- When `registration.public_enabled` is `true`, a pending user is created, a verification code is emailed, and the endpoint returns `202 Accepted`.
+
+### Verify Registration
+
+```http
+POST /api/authentication/register/verify
+Content-Type: application/json
+
+{
+  "email": "user@example.com",
+  "code": "A7C2K9Q4"
+}
+```
+
+Success: `204 No Content`
+
+Verification codes are matched case-insensitively and expire based on `registration.verification_code_ttl_minutes`.
+
+### Resend Verification Code
+
+```http
+POST /api/authentication/register/resend
+Content-Type: application/json
+
+{
+  "email": "user@example.com"
+}
+```
+
+Success: `202 Accepted`
+
+Resends are limited by `registration.resend_cooldown_seconds`.
 
 ### Login
 
@@ -210,6 +259,7 @@ Note: `logout-all` is only enabled when `jwt.strict_token_validation` is `true`.
 - Wrong method returns `405` plus `Allow` header
 - Auth failures return `401`
 - Rate/session limits can return `429`
+- Disabled registration returns `403`
 - Runtime exceptions return `500` (or `503` for DB-related failures)
 
 In production mode, error details are suppressed and responses include safe messages.
@@ -247,6 +297,7 @@ This lets fixes and enhancements from the base flow into active projects.
 - Keep `conf.secrets.php` outside the public web root when possible.
 - Use HTTPS in all environments where credentials/tokens are transmitted.
 - Rotate `jwt_secret` if compromise is suspected.
+- Public registration is disabled by default. If you enable it, review the `registration.throttle` settings in `api/conf.php` and ensure PHP `mail()` is configured correctly on the host.
 
 ## License
 

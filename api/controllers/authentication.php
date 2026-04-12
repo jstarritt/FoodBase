@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/basecontroller.php';
 require_once __DIR__ . '/../repositories/authenticationRepository.php';
+require_once __DIR__ . '/../services/registrationMailer.php';
 
 class AuthenticationController extends BaseController
 {
@@ -11,7 +12,9 @@ class AuthenticationController extends BaseController
         'refresh'  => ['uri' => '/api/authentication/refresh',  'methods' => ['POST'], 'auth' => false],
         'logout'   => ['uri' => '/api/authentication/logout',   'methods' => ['POST'], 'auth' => true],
         'logoutAll' => ['uri' => '/api/authentication/logout-all', 'methods' => ['POST'], 'auth' => true],
-        'register' => ['uri' => '/api/authentication/register', 'methods' => ['POST'], 'auth' => false]
+        'register' => ['uri' => '/api/authentication/register', 'methods' => ['POST'], 'auth' => false],
+        'verifyRegistration' => ['uri' => '/api/authentication/register/verify', 'methods' => ['POST'], 'auth' => false],
+        'resendRegistrationCode' => ['uri' => '/api/authentication/register/resend', 'methods' => ['POST'], 'auth' => false]
     ];
 
     private string $jwtSecret;
@@ -20,6 +23,7 @@ class AuthenticationController extends BaseController
     private int $tokenLifetimeSeconds;
     private int $refreshLifetimeDays;
     private AuthenticationRepository $auth;
+    private RegistrationMailer $registrationMailer;
 
 
     public function __construct(array $config = [])
@@ -31,6 +35,7 @@ class AuthenticationController extends BaseController
         $this->tokenLifetimeSeconds = $config['jwt']['lifetime'];
         $this->refreshLifetimeDays = $config['jwt']['refresh_lifetime_days'];
         $this->auth = new AuthenticationRepository($config);
+        $this->registrationMailer = new RegistrationMailer($config);
 
         // logout-all is only available when strict token validation is enabled.
         if (!($config['jwt']['strict_token_validation'] ?? false)) {
@@ -227,36 +232,133 @@ class AuthenticationController extends BaseController
     public function register(array $params = [], array $body = []): void
     {
 
+        if (!$this->isPublicRegistrationEnabled()) {
+            $this->auth->LogRegistrationAttempt(null, null, false, 'Public registration disabled');
+            $this->exitWithError(403);
+        }
+
         $username = $this->getValue($body, 'username', true, true);
         $password = $this->getValue($body, 'password', true, true);
-        $email = $this->getValue($body, 'email', true, true);
+        $email = strtolower($this->getValue($body, 'email', true, true));
+
+        if ($this->isRegistrationIpRateLimited()) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, 'Registration IP rate limit exceeded');
+            $this->exitWithError(429);
+        }
+
+        if ($this->isRegistrationEmailRateLimited($email)) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, 'Registration email rate limit exceeded');
+            $this->exitWithError(429);
+        }
 
         $error = $this->validateUsername($username);
 
-        if ($error !== null)
+        if ($error !== null) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, $error);
             $this->exitWithError(400, $error);
+        }
 
         $error = $this->validatePassword($password);
 
-        if ($error !== null)
+        if ($error !== null) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, $error);
             $this->exitWithError(400, $error);
+        }
 
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL))
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, 'Email address is not in a valid format');
             $this->exitWithError(400, 'Email address is not in a valid format');
+        }
         
-        if (!$this->auth->IsUsernameAvailable($username))
+        if (!$this->auth->IsUsernameAvailable($username)) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, 'Username is already in use');
             $this->exitWithError(409,'Username is already in use.');
+        }
 
-        if (!$this->auth->IsEmailAvailable($email))
+        if (!$this->auth->IsEmailAvailable($email)) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, 'Email is already in use');
             $this->exitWithError(409,'Email is already in use.');
+        }
 
         $hashedpassword = password_hash($password, PASSWORD_DEFAULT);
-        $userguid = $this->generateGUID();   
+        $userguid = $this->generateGUID();
+        $verificationCode = $this->generateVerificationCode();
+        $verificationExpiry = (new DateTimeImmutable())
+            ->modify('+' . $this->getVerificationCodeTtlMinutes() . ' minutes')
+            ->format('Y-m-d H:i:s');
 
-        if (!$this->auth->CreateUser($email, $username, $hashedpassword, $userguid))
+        if (!$this->auth->CreatePendingUser($email, $username, $hashedpassword, $userguid, $verificationCode, $verificationExpiry)) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, 'An error occurred creating this user');
             $this->exitWithError(500,'An error occurred creating this user');
+        }
 
-        http_response_code(201);
+        if (!$this->registrationMailer->sendVerificationCode($email, $verificationCode, $this->getVerificationCodeTtlMinutes())) {
+            $this->auth->LogRegistrationAttempt($email, $username, false, 'Verification email could not be sent');
+            $this->exitWithError(500, 'Verification email could not be sent');
+        }
+
+        $this->auth->LogRegistrationAttempt($email, $username, true, 'Verification required');
+
+        http_response_code(202);
+        exit;
+    }
+
+    public function verifyRegistration(array $params = [], array $body = []): void
+    {
+        $email = strtolower($this->getValue($body, 'email', true, true));
+        $code = $this->normalizeVerificationCode($this->getValue($body, 'code', true, true));
+
+        $pendingUser = $this->auth->GetPendingVerificationUserByEmail($email);
+
+        if ($pendingUser === null || !isset($pendingUser['verificationcode'], $pendingUser['verificationcodeexpiresutc'])) {
+            $this->exitWithError(400, 'Invalid or expired verification code');
+        }
+
+        $expiresAt = strtotime((string)$pendingUser['verificationcodeexpiresutc']);
+        if ($expiresAt === false || $expiresAt < time()) {
+            $this->exitWithError(400, 'Invalid or expired verification code');
+        }
+
+        if (!hash_equals($this->normalizeVerificationCode((string)$pendingUser['verificationcode']), $code)) {
+            $this->exitWithError(400, 'Invalid or expired verification code');
+        }
+
+        if (!$this->auth->ActivateVerifiedUser((int)$pendingUser['userid'])) {
+            $this->exitWithError(500, 'Unable to verify account');
+        }
+
+        http_response_code(204);
+        exit;
+    }
+
+    public function resendRegistrationCode(array $params = [], array $body = []): void
+    {
+        $email = strtolower($this->getValue($body, 'email', true, true));
+        $pendingUser = $this->auth->GetPendingVerificationUserByEmail($email);
+
+        if ($pendingUser === null || (int)($pendingUser['isverified'] ?? 0) === 1 || (int)($pendingUser['isactive'] ?? 0) === 1) {
+            http_response_code(202);
+            exit;
+        }
+
+        if (!$this->canResendVerificationCode($pendingUser['verificationcodesentutc'] ?? null)) {
+            $this->exitWithError(429, 'Verification code resend limit exceeded');
+        }
+
+        $verificationCode = $this->generateVerificationCode();
+        $verificationExpiry = (new DateTimeImmutable())
+            ->modify('+' . $this->getVerificationCodeTtlMinutes() . ' minutes')
+            ->format('Y-m-d H:i:s');
+
+        if (!$this->auth->SetVerificationCode((int)$pendingUser['userid'], $verificationCode, $verificationExpiry)) {
+            $this->exitWithError(500, 'Unable to resend verification code');
+        }
+
+        if (!$this->registrationMailer->sendVerificationCode($email, $verificationCode, $this->getVerificationCodeTtlMinutes())) {
+            $this->exitWithError(500, 'Verification email could not be sent');
+        }
+
+        http_response_code(202);
         exit;
     }
 
@@ -366,6 +468,78 @@ class AuthenticationController extends BaseController
     private function base64UrlEncode(string $value): string
     {
         return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
+    }
+
+    private function isPublicRegistrationEnabled(): bool
+    {
+        return (bool)($this->config['registration']['public_enabled'] ?? false);
+    }
+
+    private function getVerificationCodeTtlMinutes(): int
+    {
+        return max(1, (int)($this->config['registration']['verification_code_ttl_minutes'] ?? 120));
+    }
+
+    private function generateVerificationCode(): string
+    {
+        $length = max(4, (int)($this->config['registration']['verification_code_length'] ?? 8));
+        $characters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        $maxIndex = strlen($characters) - 1;
+        $code = '';
+
+        for ($i = 0; $i < $length; $i++) {
+            $code .= $characters[random_int(0, $maxIndex)];
+        }
+
+        return $code;
+    }
+
+    private function normalizeVerificationCode(string $code): string
+    {
+        return strtoupper(trim($code));
+    }
+
+    private function canResendVerificationCode(?string $lastSentUtc): bool
+    {
+        if ($lastSentUtc === null || trim($lastSentUtc) === '') {
+            return true;
+        }
+
+        $lastSent = strtotime($lastSentUtc);
+        if ($lastSent === false) {
+            return true;
+        }
+
+        $cooldownSeconds = max(0, (int)($this->config['registration']['resend_cooldown_seconds'] ?? 300));
+        return ($lastSent + $cooldownSeconds) <= time();
+    }
+
+    private function isRegistrationIpRateLimited(): bool
+    {
+        $throttle = $this->config['registration']['throttle'] ?? [];
+
+        if (!(bool)($throttle['enabled'] ?? false)) {
+            return false;
+        }
+
+        $maxAttempts = max(1, (int)($throttle['max_attempts_per_ip'] ?? 5));
+        $windowMinutes = max(1, (int)($throttle['ip_window_minutes'] ?? 15));
+
+        return $this->auth->GetRecentRegistrationAttemptCountByIP($windowMinutes) >= $maxAttempts;
+    }
+
+    private function isRegistrationEmailRateLimited(string $email): bool
+    {
+        $throttle = $this->config['registration']['throttle'] ?? [];
+
+        if (!(bool)($throttle['enabled'] ?? false)) {
+            return false;
+        }
+
+        $maxAttempts = max(1, (int)($throttle['max_attempts_per_email'] ?? 3));
+        $windowMinutes = max(1, (int)($throttle['email_window_minutes'] ?? 120));
+
+        return $this->auth->GetRecentRegistrationAttemptCountByEmail($email, $windowMinutes) >= $maxAttempts;
     }
 
     private function generateGUID(): string {

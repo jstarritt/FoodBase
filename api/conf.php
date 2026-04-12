@@ -75,6 +75,40 @@ return [
         'special_characters' => '!@#$%^&*()_+-=|?[]{}' 
     ],
 
+    'registration' => [
+
+        // Public self-registration is off by default. When disabled, accounts
+        // must be created manually and the register endpoint returns a generic
+        // forbidden response.
+        'public_enabled' => false,
+
+        // Short alphanumeric verification code emailed to the user after
+        // registering. Codes are stored and compared in uppercase so matching is
+        // case-insensitive.
+        'verification_code_length' => 8,
+        'verification_code_ttl_minutes' => 120,
+
+        // Prevent rapid-fire resends for the same pending account.
+        'resend_cooldown_seconds' => 300,
+
+        // Registration throttles are intentionally configurable so operators can
+        // tighten or relax policy without code changes.
+        'throttle' => [
+            'enabled' => true,
+            'max_attempts_per_ip' => 5,
+            'ip_window_minutes' => 15,
+            'max_attempts_per_email' => 3,
+            'email_window_minutes' => 120
+        ],
+
+        // Basic PHP mail() configuration.
+        'mail' => [
+            'from_address' => 'no-reply@example.com',
+            'from_name' => 'List API',
+            'verification_subject' => 'Verify your email address'
+        ]
+    ],
+
     'loginthrottle' => [
 
         // Number of failures within window_minutes before the account is throttled.

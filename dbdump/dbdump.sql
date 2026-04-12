@@ -46,7 +46,7 @@ CREATE TABLE `apilogs` (
   KEY `ix_apilogs_userguid_createdutc` (`userguid`,`createdutc`),
   KEY `ix_apilogs_userid` (`userid`),
   CONSTRAINT `fk_apilogs_userid` FOREIGN KEY (`userid`) REFERENCES `users` (`userid`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=4 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -67,7 +67,28 @@ CREATE TABLE `loginattempts` (
   PRIMARY KEY (`attemptid`),
   KEY `fk_loginattempts_userid` (`userid`),
   CONSTRAINT `fk_loginattempts_userid` FOREIGN KEY (`userid`) REFERENCES `users` (`userid`)
-) ENGINE=InnoDB AUTO_INCREMENT=53 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=56 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `registrationattempts`
+--
+
+DROP TABLE IF EXISTS `registrationattempts`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `registrationattempts` (
+  `attemptid` bigint NOT NULL AUTO_INCREMENT,
+  `emailaddress` varchar(100) DEFAULT NULL,
+  `username` varchar(30) DEFAULT NULL,
+  `ipaddress` varchar(45) NOT NULL,
+  `attempttime` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `success` tinyint NOT NULL DEFAULT '0',
+  `failreason` varchar(200) DEFAULT NULL,
+  PRIMARY KEY (`attemptid`),
+  KEY `ix_registrationattempts_ip_time` (`ipaddress`,`attempttime`),
+  KEY `ix_registrationattempts_email_time` (`emailaddress`,`attempttime`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -88,6 +109,10 @@ CREATE TABLE `users` (
   `firstname` varchar(50) DEFAULT NULL,
   `lastname` varchar(50) DEFAULT NULL,
   `isactive` tinyint DEFAULT '1',
+  `isverified` tinyint NOT NULL DEFAULT '1',
+  `verificationcode` varchar(20) DEFAULT NULL,
+  `verificationcodeexpiresutc` datetime DEFAULT NULL,
+  `verificationcodesentutc` datetime DEFAULT NULL,
   `loginforbiddenuntil` datetime DEFAULT NULL,
   PRIMARY KEY (`userid`),
   UNIQUE KEY `ux_users_username` (`username`),
@@ -116,7 +141,7 @@ CREATE TABLE `usertokens` (
   UNIQUE KEY `jti_UNIQUE` (`jti`),
   KEY `fk_usertokens_userid` (`userid`),
   CONSTRAINT `fk_usertokens_userid` FOREIGN KEY (`userid`) REFERENCES `users` (`userid`)
-) ENGINE=InnoDB AUTO_INCREMENT=75 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=78 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
@@ -128,4 +153,4 @@ CREATE TABLE `usertokens` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-04-11 22:19:08
+-- Dump completed on 2026-04-12  0:04:09

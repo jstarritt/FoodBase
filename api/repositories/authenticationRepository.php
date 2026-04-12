@@ -5,6 +5,44 @@ require_once __DIR__ . '/baseRepository.php';
 class AuthenticationRepository extends BaseRepository
 {
 
+    public function CreatePendingUser(string $email, string $username, string $hashedpassword, string $userguid, string $verificationCode, string $verificationCodeExpiresUtc): bool
+    {
+        $stmt = $this->db->prepare(
+            "Insert Into users (
+                emailaddress,
+                username,
+                password,
+                userguid,
+                createddate,
+                isactive,
+                isverified,
+                verificationcode,
+                verificationcodeexpiresutc,
+                verificationcodesentutc
+            ) Values (
+                :email,
+                :username,
+                :password,
+                :userguid,
+                Current_timestamp(),
+                0,
+                0,
+                :verificationcode,
+                :verificationcodeexpiresutc,
+                Current_timestamp()
+            )"
+        );
+
+        return $stmt->execute([
+            'email' => $email,
+            'username' => $username,
+            'password' => $hashedpassword,
+            'userguid' => $userguid,
+            'verificationcode' => $verificationCode,
+            'verificationcodeexpiresutc' => $verificationCodeExpiresUtc
+        ]);
+    }
+
     public function GetUserInfo(string $username): ?array
     {
         $stmt = $this->db->prepare("Select userid, userguid, password, loginforbiddenuntil From users Where username = :username And users.isactive = 1");
@@ -132,6 +170,116 @@ class AuthenticationRepository extends BaseRepository
         ]);
 
         return $result;
+    }
+
+    public function GetPendingVerificationUserByEmail(string $email): ?array
+    {
+        $stmt = $this->db->prepare(
+            "Select userid,
+                    emailaddress,
+                    username,
+                    isactive,
+                    isverified,
+                    verificationcode,
+                    verificationcodeexpiresutc,
+                    verificationcodesentutc
+               From users
+              Where emailaddress = :email
+                And isverified = 0"
+        );
+        $stmt->execute(['email' => $email]);
+        $result = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        return $result ?: null;
+    }
+
+    public function SetVerificationCode(int $userid, string $verificationCode, string $verificationCodeExpiresUtc): bool
+    {
+        $stmt = $this->db->prepare(
+            "Update users
+                Set verificationcode = :verificationcode,
+                    verificationcodeexpiresutc = :verificationcodeexpiresutc,
+                    verificationcodesentutc = Current_timestamp()
+              Where userid = :userid
+                And isverified = 0"
+        );
+
+        return $stmt->execute([
+            'userid' => $userid,
+            'verificationcode' => $verificationCode,
+            'verificationcodeexpiresutc' => $verificationCodeExpiresUtc
+        ]);
+    }
+
+    public function ActivateVerifiedUser(int $userid): bool
+    {
+        $stmt = $this->db->prepare(
+            "Update users
+                Set isverified = 1,
+                    isactive = 1,
+                    verificationcode = null,
+                    verificationcodeexpiresutc = null,
+                    verificationcodesentutc = null
+              Where userid = :userid
+                And isverified = 0"
+        );
+        $stmt->execute(['userid' => $userid]);
+
+        return $stmt->rowCount() > 0;
+    }
+
+    public function LogRegistrationAttempt(?string $email, ?string $username, bool $success, ?string $failreason = null): bool
+    {
+        $remoteip = $this->getClientIP();
+        $email = $email !== null ? substr(strtolower($email), 0, 100) : null;
+        $username = $username !== null ? substr($username, 0, 30) : null;
+
+        $stmt = $this->db->prepare(
+            "Insert Into registrationattempts (emailaddress, username, ipaddress, success, failreason)
+             Values (:emailaddress, :username, :ipaddress, :success, :failreason)"
+        );
+
+        return $stmt->execute([
+            'emailaddress' => $email,
+            'username' => $username,
+            'ipaddress' => $remoteip,
+            'success' => $success ? 1 : 0,
+            'failreason' => $failreason
+        ]);
+    }
+
+    public function GetRecentRegistrationAttemptCountByIP(int $windowMinutes): int
+    {
+        $cutoff = (new DateTimeImmutable())->modify("-{$windowMinutes} minutes")->format('Y-m-d H:i:s');
+
+        $stmt = $this->db->prepare(
+            "Select Count(*) From registrationattempts
+              Where ipaddress = :ipaddress
+                And attempttime >= :cutoff"
+        );
+        $stmt->execute([
+            'ipaddress' => $this->getClientIP(),
+            'cutoff' => $cutoff
+        ]);
+
+        return (int)$stmt->fetchColumn();
+    }
+
+    public function GetRecentRegistrationAttemptCountByEmail(string $email, int $windowMinutes): int
+    {
+        $cutoff = (new DateTimeImmutable())->modify("-{$windowMinutes} minutes")->format('Y-m-d H:i:s');
+
+        $stmt = $this->db->prepare(
+            "Select Count(*) From registrationattempts
+              Where emailaddress = :emailaddress
+                And attempttime >= :cutoff"
+        );
+        $stmt->execute([
+            'emailaddress' => strtolower($email),
+            'cutoff' => $cutoff
+        ]);
+
+        return (int)$stmt->fetchColumn();
     }
 
     public function getTokenInfo(string $refreshtoken): ?array
