@@ -1,6 +1,6 @@
 <?php
 
-require 'baseRepository.php';
+require_once __DIR__ . '/baseRepository.php';
 
 class AuthenticationRepository extends BaseRepository
 {
@@ -19,9 +19,10 @@ class AuthenticationRepository extends BaseRepository
         $username = substr($username, 0, 100);
 
         if ($userid === null) {
-            $stmt = $this->db->prepare("SELECT userid FROM users WHERE username = :username");
+            $stmt = $this->db->prepare("SELECT userid FROM users WHERE username = :username AND isactive = 1");
             $stmt->execute(['username' => $username]);
-            $userid = $stmt->fetchColumn();
+            $result = $stmt->fetchColumn();
+            $userid = $result !== false ? (int)$result : null;
         }
        
         $stmt = $this->db->prepare("insert into loginattempts (userid, username, ipaddress, success, failreason) values (:userid, :username, :ipaddress, 0, :failreason)");
@@ -188,8 +189,9 @@ class AuthenticationRepository extends BaseRepository
         $stmt = $this->db->prepare(
             "SELECT count(*) FROM loginattempts
               WHERE userid = :userid
+
                 AND success = 1
-                AND createdate >= DATE_SUB(NOW(), INTERVAL :minutes MINUTE)"
+                AND attempttime >= DATE_SUB(NOW(), INTERVAL :minutes MINUTE)"
         );
         $stmt->execute(['userid' => $userid, 'minutes' => $windowMinutes]);
         return (int)$stmt->fetchColumn();
@@ -201,7 +203,7 @@ class AuthenticationRepository extends BaseRepository
             "SELECT count(*) FROM loginattempts
               WHERE userid = :userid
                 AND success = 0
-                AND createdate >= DATE_SUB(NOW(), INTERVAL :minutes MINUTE)"
+                AND attempttime >= DATE_SUB(NOW(), INTERVAL :minutes MINUTE)"
         );
         $stmt->execute(['userid' => $userid, 'minutes' => $windowMinutes]);
         return (int)$stmt->fetchColumn();
@@ -215,7 +217,7 @@ class AuthenticationRepository extends BaseRepository
             "SELECT count(*) FROM loginattempts
               WHERE userid = :userid
                 AND failreason LIKE 'Throttled%'
-                AND createdate >= DATE_SUB(NOW(), INTERVAL :hours HOUR)"
+                AND attempttime >= DATE_SUB(NOW(), INTERVAL :hours HOUR)"
         );
         $stmt->execute(['userid' => $userid, 'hours' => $windowHours]);
         return (int)$stmt->fetchColumn();

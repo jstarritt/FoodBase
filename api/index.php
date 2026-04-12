@@ -193,9 +193,11 @@ $controller = $route['controller'] . 'Controller';
 $action = $route['action'];
 
 
+// Load configuration first so APP_ENV is defined before any controller code runs
+$config = require __DIR__ . '/conf.php';
+
 // Load the controller file
 require_once __DIR__ . '/controllers/' . $include . '.php';
-$config = require __DIR__ . '/conf.php';
 
 
 // Instantiate controller

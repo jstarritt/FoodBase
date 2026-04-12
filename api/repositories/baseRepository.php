@@ -44,7 +44,7 @@ abstract class BaseRepository
 
     protected function IsSessionValid(string $jti, string $userguid): bool 
     {
-        $stmt = $this->db->prepare("SELECT userid FROM users join usertokens on users.userID = usertokens.userID WHERE userguid = :userguid and jti = :jti and users.isactive = 1 and usertokens.isactive = 1 and refresheddate is null");
+        $stmt = $this->db->prepare("SELECT userid FROM users join usertokens on users.userid = usertokens.userid WHERE userguid = :userguid and jti = :jti and users.isactive = 1 and usertokens.isactive = 1 and usertokens.refresheddate is null and usertokens.expires > NOW()");
         $stmt->execute([
             'userguid' => $userguid, 
             'jti' => $jti
@@ -52,7 +52,7 @@ abstract class BaseRepository
 
         $userid = $stmt->fetchColumn();
 
-        return $userid !== null;
+        return $userid !== false;
     }
 }
 

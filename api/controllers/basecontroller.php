@@ -14,7 +14,7 @@ abstract class BaseController
         $this->config = $config;
     }
     
-    public function exitWithError(int $httpcode, string $error = "") 
+    protected function exitWithError(int $httpcode, string $error = "") 
     {
         http_response_code($httpcode);
 
@@ -241,8 +241,13 @@ abstract class BaseController
             return null;
         }
 
+        // Reject tokens with no expiry claim — all tokens issued by this system must have exp
+        if (!isset($payload['exp'])) {
+            return null;
+        }
+
         // Reject expired tokens
-        if (isset($payload['exp']) && $payload['exp'] < ($now - $leeway)) {
+        if ($payload['exp'] < ($now - $leeway)) {
             return null;
         }
 
