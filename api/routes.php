@@ -1,21 +1,16 @@
 <?php
 
 /**
- * Optional API routes
- * 
- * Authentication routes are always available in index.php and cannot be removed.
- * Add new controller routes here.
- * 
- * Structure:
- * 'HTTP_METHOD' => [
- *     '/api/path' => ['controller' => 'name', 'action' => 'method'],
- *     '/api/path/{param}' => ['controller' => 'name', 'action' => 'method']
- * ]
+ * Optional controller prefixes
+ *
+ * Maps a URI prefix to a controller name.
+ * The controller owns all action URIs, HTTP methods, and auth rules.
+ *
+ * Authentication is always registered in index.php and cannot be removed.
+ *
+ * '/uri/prefix' => 'controllerName'
  */
 
 return [
-    'GET' => [
-        '/api/ping' => ['controller' => 'ping', 'action' => 'ping'],
-        '/api/ping/pong/{name}' => ['controller' => 'ping', 'action' => 'pong']
-    ]
+    '/api/ping' => 'ping'
 ];

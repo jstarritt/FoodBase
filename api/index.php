@@ -3,6 +3,25 @@
 // Always return JSON responses from this API
 header('Content-Type: application/json');
 
+// Guardrail for uncaught exceptions: never leak internal details in production.
+$appEnv = getenv('APP_ENV') ?: 'production';
+set_exception_handler(function (Throwable $e) use ($appEnv) {
+    $status = $e instanceof PDOException ? 503 : 500;
+    http_response_code($status);
+
+    if ($appEnv === 'development') {
+        echo json_encode([
+            'error' => $e->getMessage()
+        ]);
+    } else {
+        echo json_encode([
+            'error' => $status === 503 ? 'Service unavailable' : 'Internal server error'
+        ]);
+    }
+
+    exit;
+});
+
 
 // HTTP verb used for routing (GET, POST, etc)
 $requestMethod = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
@@ -75,185 +94,50 @@ if ($rawBody !== false && trim($rawBody) !== '') {
 }
 
 
-// Define the mandatory authentication routes
-// These are always available and cannot be accidentally removed
+// Mandatory controller prefix — authentication is always available
 $routes = [
-    'POST' => [
-        '/api/authentication/login' => ['controller' => 'authentication', 'action' => 'login'],
-        '/api/authentication/refresh' => ['controller' => 'authentication', 'action' => 'refresh'],
-        '/api/authentication/logout' => ['controller' => 'authentication', 'action' => 'logout'],
-        '/api/authentication/register' => ['controller' => 'authentication', 'action' => 'register']
-    ]
+    '/api/authentication' => 'authentication'
 ];
 
-// Load optional routes from routes.php
-$optionalRoutes = require __DIR__ . '/routes.php';
+// Load optional controller prefixes and merge
+$routes = array_merge($routes, require __DIR__ . '/routes.php');
 
-// Merge optional routes into the routing table
-foreach ($optionalRoutes as $routeMethod => $endpoints) {
-    if (!isset($routes[$routeMethod])) {
-        $routes[$routeMethod] = [];
-    }
-    $routes[$routeMethod] = array_merge($routes[$routeMethod], $endpoints);
-}
+// Sort longest prefix first so more specific prefixes match before shorter ones
+uksort($routes, fn($a, $b) => strlen($b) - strlen($a));
 
+// Match the request URI to a controller by prefix
+$controllerName = null;
 
-// Will hold the route that matches the request
-$route = null;
+foreach ($routes as $prefix => $name) {
+    if (stripos($uri, $prefix) === 0) {
+        $prefixLength = strlen($prefix);
 
-// Will hold any parameters extracted from the URI
-$params = [];
+        // Require a path boundary so '/api/ping' does not match '/api/pingevil'
+        $isExactMatch = strlen($uri) === $prefixLength;
+        $hasBoundarySlash = isset($uri[$prefixLength]) && $uri[$prefixLength] === '/';
 
+        if (!$isExactMatch && !$hasBoundarySlash) {
+            continue;
+        }
 
-// First pass: try to match exact routes (no parameters)
-foreach ($routes[$requestMethod] ?? [] as $routePath => $candidateRoute) {
-
-    // Skip parameterized routes in this pass
-    if (strpos($routePath, '{') !== false) {
-        continue;
-    }
-
-    // Case-insensitive comparison of route path and request URI
-    if (strcasecmp($routePath, $uri) === 0) {
-        $route = $candidateRoute;
+        $controllerName = $name;
         break;
     }
 }
 
-
-// Second pass: check parameterized routes if no exact route matched
-if ($route === null) {
-
-    foreach ($routes[$requestMethod] ?? [] as $routePath => $candidateRoute) {
-
-        // Only consider routes that contain parameters
-        if (strpos($routePath, '{') === false) {
-            continue;
-        }
-
-        // Safety guard: parameter routes only allowed for GET endpoints
-        if ($requestMethod !== 'GET') {
-            http_response_code(500);
-            echo json_encode([
-                'error' => 'Parameter routes are only allowed for GET endpoints'
-            ]);
-            exit;
-        }
-
-        // Collect parameter names from the route
-        $paramNames = [];
-
-        // Convert route pattern into regex
-        // Example:
-        // /api/ping/pong/{name}
-        // becomes:
-        // /api/ping/pong/([^/]+)
-        $pattern = preg_replace_callback(
-            '/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/',
-            function ($matches) use (&$paramNames) {
-                $paramNames[] = $matches[1];
-                return '([^/]+)';
-            },
-            $routePath
-        );
-
-        // Build full regex pattern
-        $pattern = '#^' . $pattern . '$#i';
-
-        // Attempt to match request URI against route pattern
-        if (preg_match($pattern, $uri, $matches)) {
-
-            // Remove the full match element
-            array_shift($matches);
-
-            // Store the matched route
-            $route = $candidateRoute;
-
-            // Map captured values to parameter names
-            foreach ($paramNames as $index => $name) {
-                $params[$name] = $matches[$index] ?? null;
-            }
-
-            break;
-        }
-    }
-}
-
-
-// If no route matched for the current method, check if URI exists for other methods
-if ($route === null) {
-    $allowedMethods = [];
-
-    foreach ($routes as $methodName => $methodRoutes) {
-        if ($methodName === $requestMethod) {
-            continue;
-        }
-
-        foreach ($methodRoutes as $routePath => $candidateRoute) {
-            // Exact match check
-            if (strpos($routePath, '{') === false && strcasecmp($routePath, $uri) === 0) {
-                $allowedMethods[] = $methodName;
-                break;
-            }
-
-            // Parameterized match check
-            if (strpos($routePath, '{') !== false) {
-                $pattern = preg_replace('/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/', '([^/]+)', $routePath);
-                $pattern = '#^' . $pattern . '$#i';
-
-                if (preg_match($pattern, $uri) === 1) {
-                    $allowedMethods[] = $methodName;
-                    break;
-                }
-            }
-        }
-    }
-
-    $allowedMethods = array_values(array_unique($allowedMethods));
-    sort($allowedMethods);
-
-    if (!empty($allowedMethods)) {
-        http_response_code(405);
-        header('Allow: ' . implode(', ', $allowedMethods));
-        echo json_encode([
-            'error' => 'Method not allowed',
-            'allowed_methods' => $allowedMethods
-        ]);
-        exit;
-    }
-
+if ($controllerName === null) {
     http_response_code(404);
-    echo json_encode([
-        'error' => 'Route not found'
-    ]);
+    echo json_encode(['error' => 'Route not found']);
     exit;
 }
-
-
-// Determine which controller file to load
-$include = $route['controller'];
-
-// Determine controller class name
-$controller = $route['controller'] . 'Controller';
-
-// Determine action method to execute
-$action = $route['action'];
 
 
 // Load configuration first so APP_ENV is defined before any controller code runs
 $config = require __DIR__ . '/conf.php';
 
 // Load the controller file
-require_once __DIR__ . '/controllers/' . $include . '.php';
+require_once __DIR__ . '/controllers/' . $controllerName . '.php';
 
-
-// Instantiate controller
-$instance = new $controller($config);
-
-
-// Call the controller action and pass route parameters and request body
-$response = $instance->$action($params, $body);
-
-
-// Return JSON response
-echo json_encode($response);
+// Instantiate and dispatch — URI matching, method validation, auth, and response are handled in the controller
+$instance = new ($controllerName . 'Controller')($config);
+$instance->dispatch($requestMethod, $uri, $body);

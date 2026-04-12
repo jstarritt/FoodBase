@@ -32,7 +32,11 @@ return [
         // the token is still active (not logged out or revoked). This closes the
         // window between logout and access-token expiry at the cost of one extra
         // DB query per request. Set to false to rely on token expiry alone.
-        'strict_token_validation' => false
+        'strict_token_validation' => true,
+
+        // How long a refresh token remains valid, in days.
+        // After this period the user must log in again.
+        'refresh_lifetime_days' => 180
     ],
 
     'database' => [
@@ -78,7 +82,7 @@ return [
         // Attempting to log in beyond this cap returns 429. Legitimate users
         // rarely need more than a handful; keeps session table bounded and
         // limits damage from a compromised but valid credential.
-        'max_active_sessions' => 10,
+        'max_active_sessions' => 50,
 
         // Maximum number of successful logins allowed within success_window_minutes.
         // Catches credential stuffing that succeeds and retry-loop client bugs.

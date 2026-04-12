@@ -171,6 +171,26 @@ class AuthenticationRepository extends BaseRepository
         return $stmt->rowCount() > 0;
     }
 
+    public function RevokeOtherSessions(string $currentJti, string $userguid): int
+    {
+        // Revoke all active sessions for this user except the current token.
+        $stmt = $this->db->prepare(
+            "update usertokens
+               join users on users.userid = usertokens.userid
+              set usertokens.isactive = 0
+            where users.userguid = :userguid
+              and usertokens.jti <> :currentjti
+              and usertokens.isactive = 1"
+        );
+
+        $stmt->execute([
+            'currentjti' => $currentJti,
+            'userguid' => $userguid
+        ]);
+
+        return $stmt->rowCount();
+    }
+
     public function GetActiveSessionCount(int $userid): int
     {
         $stmt = $this->db->prepare(
@@ -186,26 +206,30 @@ class AuthenticationRepository extends BaseRepository
 
     public function GetRecentSuccessCount(int $userid, int $windowMinutes): int
     {
+                $cutoff = (new DateTimeImmutable())->modify("-{$windowMinutes} minutes")->format('Y-m-d H:i:s');
+
         $stmt = $this->db->prepare(
             "SELECT count(*) FROM loginattempts
               WHERE userid = :userid
 
                 AND success = 1
-                AND attempttime >= DATE_SUB(NOW(), INTERVAL :minutes MINUTE)"
+                                AND attempttime >= :cutoff"
         );
-        $stmt->execute(['userid' => $userid, 'minutes' => $windowMinutes]);
+                $stmt->execute(['userid' => $userid, 'cutoff' => $cutoff]);
         return (int)$stmt->fetchColumn();
     }
 
     public function GetRecentFailureCount(int $userid, int $windowMinutes): int
     {
+                $cutoff = (new DateTimeImmutable())->modify("-{$windowMinutes} minutes")->format('Y-m-d H:i:s');
+
         $stmt = $this->db->prepare(
             "SELECT count(*) FROM loginattempts
               WHERE userid = :userid
                 AND success = 0
-                AND attempttime >= DATE_SUB(NOW(), INTERVAL :minutes MINUTE)"
+                                AND attempttime >= :cutoff"
         );
-        $stmt->execute(['userid' => $userid, 'minutes' => $windowMinutes]);
+                $stmt->execute(['userid' => $userid, 'cutoff' => $cutoff]);
         return (int)$stmt->fetchColumn();
     }
 
@@ -213,13 +237,15 @@ class AuthenticationRepository extends BaseRepository
     // window. Used to select the escalation tier from lockout_durations.
     public function GetLockoutCount(int $userid, int $windowHours): int
     {
+                $cutoff = (new DateTimeImmutable())->modify("-{$windowHours} hours")->format('Y-m-d H:i:s');
+
         $stmt = $this->db->prepare(
             "SELECT count(*) FROM loginattempts
               WHERE userid = :userid
                 AND failreason LIKE 'Throttled%'
-                AND attempttime >= DATE_SUB(NOW(), INTERVAL :hours HOUR)"
+                                AND attempttime >= :cutoff"
         );
-        $stmt->execute(['userid' => $userid, 'hours' => $windowHours]);
+                $stmt->execute(['userid' => $userid, 'cutoff' => $cutoff]);
         return (int)$stmt->fetchColumn();
     }
 

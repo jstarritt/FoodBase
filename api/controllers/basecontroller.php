@@ -1,5 +1,7 @@
 <?php 
 
+require_once __DIR__ . '/../repositories/sessionRepository.php';
+
 abstract class BaseController
 {
 
@@ -8,6 +10,9 @@ abstract class BaseController
 
     // Application configuration (JWT settings, etc)
     protected array $config;
+
+    // Lazy-initialized repository for API-wide strict session validation
+    private ?SessionRepository $sessionRepository = null;
 
     public function __construct(array $config)
     {
@@ -270,13 +275,17 @@ abstract class BaseController
         return base64_decode(strtr($data, '-_', '+/'));
     }
 
+    protected function getSessionRepository(): SessionRepository
+    {
+        if ($this->sessionRepository === null) {
+            $this->sessionRepository = new SessionRepository($this->config);
+        }
 
-    // $sessionCheck is a callable(string $jti, string $userguid): bool
-    // It is required when strict_token_validation is enabled, and ignored otherwise.
-    // Controllers pass their own repository's IsSessionValid so BaseController
-    // stays decoupled from any specific repository.
-    // Example: fn($jti, $sub) => $this->repo->IsSessionValid($jti, $sub)
-    protected function requireAuth(?callable $sessionCheck = null): array
+        return $this->sessionRepository;
+    }
+
+
+    protected function requireAuth(): array
     {
         // Extract bearer token from Authorization header
         $token = $this->getBearerToken();
@@ -295,15 +304,104 @@ abstract class BaseController
             exit;
         }
 
-        // Optionally verify the token is still active in the database.
-        // Closes the revocation window but costs one DB query per request.
+        // API-wide strict mode: validate token session state in the database.
+        // This closes the revocation window at the cost of one extra DB query.
         if ($this->config['jwt']['strict_token_validation'] ?? false) {
-            if ($sessionCheck === null || !$sessionCheck($claims['jti'], $claims['sub'])) {
+            if (!$this->getSessionRepository()->IsSessionValid($claims['jti'], $claims['sub'])) {
                 http_response_code(401);
                 exit;
             }
         }
 
         return $claims;
+    }
+
+    // Per-controller action registry.
+    // Each entry:
+    // 'actionName' => [
+    //   'uri' => '/api/path/{param}',
+    //   'methods' => ['GET', 'POST', ...],
+    //   'auth' => true|false
+    // ]
+    // The uri field is the single source of truth — no separate route file entry needed per action.
+    protected array $actions = [];
+
+    // Central dispatch: matches URI to action, validates HTTP method, enforces auth, calls action.
+    public function dispatch(string $requestMethod, string $uri, array $body): void
+    {
+        $matchedAction = null;
+        $params        = [];
+
+        // First pass: exact URI matches
+        foreach ($this->actions as $action => $entry) {
+            if (strpos($entry['uri'], '{') === false && strcasecmp($entry['uri'], $uri) === 0) {
+                $matchedAction = $action;
+                break;
+            }
+        }
+
+        // Second pass: parameterized URI matches
+        if ($matchedAction === null) {
+            foreach ($this->actions as $action => $entry) {
+                if (strpos($entry['uri'], '{') === false) {
+                    continue;
+                }
+
+                $paramNames = [];
+                $pattern = preg_replace_callback(
+                    '/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/',
+                    function ($m) use (&$paramNames) {
+                        $paramNames[] = $m[1];
+                        return '([^/]+)';
+                    },
+                    $entry['uri']
+                );
+                $pattern = '#^' . $pattern . '$#i';
+
+                if (preg_match($pattern, $uri, $matches)) {
+                    array_shift($matches);
+                    $matchedAction = $action;
+                    foreach ($paramNames as $i => $name) {
+                        $params[$name] = $matches[$i] ?? null;
+                    }
+                    break;
+                }
+            }
+        }
+
+        // URI not matched by any action in this controller
+        if ($matchedAction === null) {
+            http_response_code(404);
+            echo json_encode(['error' => 'Route not found']);
+            exit;
+        }
+
+        $entry          = $this->actions[$matchedAction];
+        $allowedMethods = array_map('strtoupper', $entry['methods'] ?? []);
+
+        // Return 405 if the HTTP method is not allowed for this action
+        if (!in_array($requestMethod, $allowedMethods, true)) {
+            sort($allowedMethods);
+            http_response_code(405);
+            header('Allow: ' . implode(', ', $allowedMethods));
+            echo json_encode([
+                'error'           => 'Method not allowed',
+                'allowed_methods' => $allowedMethods
+            ]);
+            exit;
+        }
+
+        // If the action requires auth, validate the bearer token now.
+        if (!empty($entry['auth'])) {
+            $this->claims = $this->requireAuth();
+        }
+
+        // Call the action; echo result if it returns a value
+        // Actions that manage their own response (e.g. 204) call exit directly
+        $result = $this->$matchedAction($params, $body);
+
+        if ($result !== null) {
+            echo json_encode($result);
+        }
     }
 }

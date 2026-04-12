@@ -5,11 +5,20 @@ require_once __DIR__ . '/../repositories/authenticationRepository.php';
 
 class authenticationController extends BaseController
 {
-    
+    // Action registry — single source of truth for URI, HTTP method, and auth per action
+    protected array $actions = [
+        'login'    => ['uri' => '/api/authentication/login',    'methods' => ['POST'], 'auth' => false],
+        'refresh'  => ['uri' => '/api/authentication/refresh',  'methods' => ['POST'], 'auth' => false],
+        'logout'   => ['uri' => '/api/authentication/logout',   'methods' => ['POST'], 'auth' => true],
+        'logoutAll' => ['uri' => '/api/authentication/logout-all', 'methods' => ['POST'], 'auth' => true],
+        'register' => ['uri' => '/api/authentication/register', 'methods' => ['POST'], 'auth' => false]
+    ];
+
     private string $jwtSecret;
     private string $issuer;
     private string $audience;
     private int $tokenLifetimeSeconds;
+    private int $refreshLifetimeDays;
     private AuthenticationRepository $auth;
 
 
@@ -19,8 +28,14 @@ class authenticationController extends BaseController
         $this->jwtSecret = $config['jwt']['secret'];
         $this->issuer = $config['jwt']['issuer'];
         $this->audience = $config['jwt']['audience'];
-        $this->tokenLifetimeSeconds = $config['jwt']['lifetime'];       
+        $this->tokenLifetimeSeconds = $config['jwt']['lifetime'];
+        $this->refreshLifetimeDays = $config['jwt']['refresh_lifetime_days'];
         $this->auth = new AuthenticationRepository($config);
+
+        // logout-all is only available when strict token validation is enabled.
+        if (!($config['jwt']['strict_token_validation'] ?? false)) {
+            unset($this->actions['logoutAll']);
+        }
     }
 
     public function login(array $params = [], array $body = []): array
@@ -104,7 +119,7 @@ class authenticationController extends BaseController
         $now = time();
         $jti = $this->generateGUID();
         $refreshtoken = $this->generateGUID();
-        $expirationTime = (new DateTime())->modify('+6 months')->format('Y-m-d H:i:s');
+        $expirationTime = (new DateTime())->modify("+{$this->refreshLifetimeDays} days")->format('Y-m-d H:i:s');
 
         $payload = [
             'iss' => $this->issuer,
@@ -157,7 +172,7 @@ class authenticationController extends BaseController
         $now = time();
         $newjti = $this->generateGUID();
         $newrefreshtoken = $this->generateGUID();
-        $expirationTime = (new DateTime())->modify('+6 months')->format('Y-m-d H:i:s');
+        $expirationTime = (new DateTime())->modify("+{$this->refreshLifetimeDays} days")->format('Y-m-d H:i:s');
 
         $payload = [
             'iss' => $this->issuer,
@@ -184,20 +199,26 @@ class authenticationController extends BaseController
 
     public function logout(array $params = [], array $body = []): void
     {
-        // Require a valid, unexpired access token to identify the session.
-        // Pass IsSessionValid so strict_token_validation mode works correctly —
-        // a revoked token must not be usable to trigger a second logout.
-        $claims = $this->requireAuth(
-            fn($jti, $userguid) => $this->auth->IsSessionValid($jti, $userguid)
-        );
-
-        $jti = $claims['jti'];
-        $userguid = $claims['sub'];
+        // Auth is enforced in dispatch() via action metadata.
+        $jti = $this->claims['jti'];
+        $userguid = $this->claims['sub'];
 
         // Mark the matching token row inactive.
         // Returns false if the session was already revoked (row not found or already inactive).
         if (!$this->auth->RevokeSession($jti, $userguid))
             $this->exitWithError(401);
+
+        http_response_code(204);
+        exit;
+    }
+
+    public function logoutAll(array $params = [], array $body = []): void
+    {
+        // Auth is enforced in dispatch() via action metadata.
+        $currentJti = $this->claims['jti'];
+        $userguid = $this->claims['sub'];
+
+        $this->auth->RevokeOtherSessions($currentJti, $userguid);
 
         http_response_code(204);
         exit;
