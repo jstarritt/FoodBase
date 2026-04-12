@@ -1,0 +1,253 @@
+# PHP REST API Base
+
+A lightweight PHP API foundation with:
+
+- JSON-first request/response handling
+- Controller-based routing
+- JWT authentication (access + refresh tokens)
+- Session-backed token revocation support
+- Login throttling and lockout policy controls
+- Structured API/runtime logging to MySQL
+
+This project is designed to be cloned as a starting point for new API projects.
+
+## Features
+
+- Central request bootstrap in `api/index.php`
+- Prefix-to-controller mapping in `api/routes.php`
+- Per-action URI/method/auth declarations in controllers
+- Authentication endpoints (register, login, refresh, logout, logout-all)
+- Strict token validation mode (checks session state in DB on each authenticated request)
+- Probabilistic log cleanup to keep `apilogs` manageable
+
+## Project Layout
+
+```text
+api/
+  index.php
+  conf.php
+  routes.php
+  controllers/
+  repositories/
+conf.secrets.example.php
+dbdump/dbdump.sql
+```
+
+## Requirements
+
+- PHP 8.0+
+- MySQL 8+
+- Web server configured to serve the `api/` folder
+
+## Quick Start
+
+1. Create the database and import schema:
+
+```bash
+mysql -u your_user -p your_database < dbdump/dbdump.sql
+```
+
+2. Copy secrets template and set real values:
+
+```bash
+cp conf.secrets.example.php conf.secrets.php
+```
+
+Update `conf.secrets.php` with:
+
+- `jwt_secret` (long random string)
+- `db_host`, `db_database`, `db_username`, `db_password`, `db_port`
+
+3. Verify environment mode:
+
+- Default is `production`
+- Set `APP_ENV=development` for detailed local errors
+
+4. Point your web server to the API entrypoint:
+
+- Entry file is `api/index.php`
+
+## Configuration
+
+Main configuration lives in `api/conf.php`.
+
+Important sections:
+
+- `jwt`
+  - `secret`, `issuer`, `audience`, `lifetime`
+  - `strict_token_validation`
+  - `refresh_lifetime_days`
+- `database`
+- `logging`
+  - `enabled`
+  - `purge.enabled`, `purge.keep_days`, `purge.probability`
+- `usernamepolicy`
+- `passwordpolicy`
+- `loginthrottle`
+
+## Routes and Controllers
+
+Prefix mapping is defined in `api/routes.php` and merged with mandatory auth routes.
+
+Current controller prefixes:
+
+- `/api/authentication` -> `AuthenticationController`
+- `/api/ping` -> `PingController`
+
+Each controller action declares:
+
+- URI pattern
+- Allowed HTTP methods
+- Whether auth is required
+
+## API Usage Examples
+
+Base URL examples below assume your API is served at `/api`.
+
+### Register
+
+```http
+POST /api/authentication/register
+Content-Type: application/json
+
+{
+  "username": "TestUser01",
+  "password": "TestPass1!",
+  "email": "user@example.com"
+}
+```
+
+Success: `201 Created` (empty body)
+
+### Login
+
+```http
+POST /api/authentication/login
+Content-Type: application/json
+
+{
+  "username": "TestUser01",
+  "password": "TestPass1!"
+}
+```
+
+Success response:
+
+```json
+{
+  "access_token": "<jwt>",
+  "expires": 3600,
+  "refresh_token": "<guid>"
+}
+```
+
+### Refresh Access Token
+
+```http
+POST /api/authentication/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "<guid>"
+}
+```
+
+### Authenticated Ping
+
+```http
+GET /api/ping
+Authorization: Bearer <access_token>
+```
+
+Example response:
+
+```json
+{
+  "status": "pingpingping",
+  "timestamp": 1712800000
+}
+```
+
+### Parameterized Ping
+
+```http
+GET /api/ping/pong/Alice
+Authorization: Bearer <access_token>
+```
+
+Example response:
+
+```json
+{
+  "name": "Alice"
+}
+```
+
+### Logout Current Session
+
+```http
+POST /api/authentication/logout
+Authorization: Bearer <access_token>
+```
+
+Success: `204 No Content`
+
+### Logout Other Sessions
+
+```http
+POST /api/authentication/logout-all
+Authorization: Bearer <access_token>
+```
+
+Success: `204 No Content`
+
+Note: `logout-all` is only enabled when `jwt.strict_token_validation` is `true`.
+
+## Error Behavior
+
+- Invalid JSON request body returns `400`
+- Unknown route returns `404`
+- Wrong method returns `405` plus `Allow` header
+- Auth failures return `401`
+- Rate/session limits can return `429`
+- Runtime exceptions return `500` (or `503` for DB-related failures)
+
+In production mode, error details are suppressed and responses include safe messages.
+
+## Logging
+
+When logging is enabled, runtime and routing events are stored in `apilogs`.
+
+Useful logged fields include:
+
+- request id
+- HTTP method/path
+- status code
+- exception metadata (development stack traces)
+
+## Creating New Projects From This Base
+
+Recommended GitHub workflow:
+
+1. Keep this repository as your base project.
+2. For each new app, create a new repo from this code.
+3. In each app repo, add this repo as an upstream remote (for example, `base`).
+4. Pull improvements from base when needed:
+
+```bash
+git fetch base
+git merge base/main
+```
+
+This lets fixes and enhancements from the base flow into active projects.
+
+## Security Notes
+
+- Never commit real secrets.
+- Keep `conf.secrets.php` outside the public web root when possible.
+- Use HTTPS in all environments where credentials/tokens are transmitted.
+- Rotate `jwt_secret` if compromise is suspected.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
