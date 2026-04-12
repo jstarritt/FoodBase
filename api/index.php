@@ -5,7 +5,7 @@ header('Content-Type: application/json');
 
 
 // HTTP verb used for routing (GET, POST, etc)
-$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$requestMethod = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
 // Extract only the path portion of the request URL (strip query string)
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?? '/';
@@ -75,20 +75,27 @@ if ($rawBody !== false && trim($rawBody) !== '') {
 }
 
 
-// Define the routing table
-// Organized by HTTP verb first
+// Define the mandatory authentication routes
+// These are always available and cannot be accidentally removed
 $routes = [
     'POST' => [
         '/api/authentication/login' => ['controller' => 'authentication', 'action' => 'login'],
         '/api/authentication/refresh' => ['controller' => 'authentication', 'action' => 'refresh'],
         '/api/authentication/logout' => ['controller' => 'authentication', 'action' => 'logout'],
         '/api/authentication/register' => ['controller' => 'authentication', 'action' => 'register']
-    ],
-    'GET' => [
-        '/api/ping' => ['controller' => 'ping', 'action' => 'ping'],
-        '/api/ping/pong/{name}' => ['controller' => 'ping', 'action' => 'pong']
     ]
 ];
+
+// Load optional routes from routes.php
+$optionalRoutes = require __DIR__ . '/routes.php';
+
+// Merge optional routes into the routing table
+foreach ($optionalRoutes as $routeMethod => $endpoints) {
+    if (!isset($routes[$routeMethod])) {
+        $routes[$routeMethod] = [];
+    }
+    $routes[$routeMethod] = array_merge($routes[$routeMethod], $endpoints);
+}
 
 
 // Will hold the route that matches the request
@@ -99,7 +106,7 @@ $params = [];
 
 
 // First pass: try to match exact routes (no parameters)
-foreach ($routes[$method] ?? [] as $routePath => $candidateRoute) {
+foreach ($routes[$requestMethod] ?? [] as $routePath => $candidateRoute) {
 
     // Skip parameterized routes in this pass
     if (strpos($routePath, '{') !== false) {
@@ -117,7 +124,7 @@ foreach ($routes[$method] ?? [] as $routePath => $candidateRoute) {
 // Second pass: check parameterized routes if no exact route matched
 if ($route === null) {
 
-    foreach ($routes[$method] ?? [] as $routePath => $candidateRoute) {
+    foreach ($routes[$requestMethod] ?? [] as $routePath => $candidateRoute) {
 
         // Only consider routes that contain parameters
         if (strpos($routePath, '{') === false) {
@@ -125,7 +132,7 @@ if ($route === null) {
         }
 
         // Safety guard: parameter routes only allowed for GET endpoints
-        if ($method !== 'GET') {
+        if ($requestMethod !== 'GET') {
             http_response_code(500);
             echo json_encode([
                 'error' => 'Parameter routes are only allowed for GET endpoints'
@@ -173,8 +180,48 @@ if ($route === null) {
 }
 
 
-// If no route matched at all, return 404
+// If no route matched for the current method, check if URI exists for other methods
 if ($route === null) {
+    $allowedMethods = [];
+
+    foreach ($routes as $methodName => $methodRoutes) {
+        if ($methodName === $requestMethod) {
+            continue;
+        }
+
+        foreach ($methodRoutes as $routePath => $candidateRoute) {
+            // Exact match check
+            if (strpos($routePath, '{') === false && strcasecmp($routePath, $uri) === 0) {
+                $allowedMethods[] = $methodName;
+                break;
+            }
+
+            // Parameterized match check
+            if (strpos($routePath, '{') !== false) {
+                $pattern = preg_replace('/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/', '([^/]+)', $routePath);
+                $pattern = '#^' . $pattern . '$#i';
+
+                if (preg_match($pattern, $uri) === 1) {
+                    $allowedMethods[] = $methodName;
+                    break;
+                }
+            }
+        }
+    }
+
+    $allowedMethods = array_values(array_unique($allowedMethods));
+    sort($allowedMethods);
+
+    if (!empty($allowedMethods)) {
+        http_response_code(405);
+        header('Allow: ' . implode(', ', $allowedMethods));
+        echo json_encode([
+            'error' => 'Method not allowed',
+            'allowed_methods' => $allowedMethods
+        ]);
+        exit;
+    }
+
     http_response_code(404);
     echo json_encode([
         'error' => 'Route not found'
