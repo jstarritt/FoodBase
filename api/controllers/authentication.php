@@ -113,13 +113,17 @@ class AuthenticationController extends BaseController
 
         // Enforce max active sessions before creating a new one.
         $activeSessions = $this->auth->GetActiveSessionCount($userinfo['userid']);
-        if ($activeSessions >= (int)$throttle['max_active_sessions'])
+        if ($activeSessions >= (int)$throttle['max_active_sessions']) {
+            header('Retry-After: 3600');
             $this->exitWithError(429, 'Maximum active sessions reached');
+        }
 
         // Enforce successful login rate to catch credential stuffing and client retry loops.
         $recentSuccess = $this->auth->GetRecentSuccessCount($userinfo['userid'], (int)$throttle['success_window_minutes']);
-        if ($recentSuccess >= (int)$throttle['max_successful_logins'])
+        if ($recentSuccess >= (int)$throttle['max_successful_logins']) {
+            header('Retry-After: ' . ((int)$throttle['success_window_minutes'] * 60));
             $this->exitWithError(429, 'Login rate limit exceeded');
+        }
 
         $now = time();
         $jti = $this->generateGUID();
@@ -243,11 +247,13 @@ class AuthenticationController extends BaseController
 
         if ($this->isRegistrationIpRateLimited()) {
             $this->auth->LogRegistrationAttempt($email, $username, false, 'Registration IP rate limit exceeded');
+            header('Retry-After: ' . ((int)($this->config['registration']['throttle']['ip_window_minutes'] ?? 15) * 60));
             $this->exitWithError(429);
         }
 
         if ($this->isRegistrationEmailRateLimited($email)) {
             $this->auth->LogRegistrationAttempt($email, $username, false, 'Registration email rate limit exceeded');
+            header('Retry-After: ' . ((int)($this->config['registration']['throttle']['email_window_minutes'] ?? 120) * 60));
             $this->exitWithError(429);
         }
 
@@ -308,18 +314,32 @@ class AuthenticationController extends BaseController
         $email = strtolower($this->getValue($body, 'email', true, true));
         $code = $this->normalizeVerificationCode($this->getValue($body, 'code', true, true));
 
+        // Throttle failed verification attempts per email before doing any user lookup.
+        $verifyThrottle = $this->config['registration']['verification_throttle'] ?? [];
+        if (!empty($verifyThrottle)) {
+            $maxAttempts   = max(1, (int)($verifyThrottle['max_attempts'] ?? 5));
+            $windowMinutes = max(1, (int)($verifyThrottle['window_minutes'] ?? 30));
+            if ($this->auth->GetRecentVerificationFailureCountByEmail($email, $windowMinutes) >= $maxAttempts) {
+                header('Retry-After: ' . ($windowMinutes * 60));
+                $this->exitWithError(429, 'Too many verification attempts');
+            }
+        }
+
         $pendingUser = $this->auth->GetPendingVerificationUserByEmail($email);
 
         if ($pendingUser === null || !isset($pendingUser['verificationcode'], $pendingUser['verificationcodeexpiresutc'])) {
+            $this->auth->LogRegistrationAttempt($email, null, false, 'Verification: user not found or already verified');
             $this->exitWithError(400, 'Invalid or expired verification code');
         }
 
         $expiresAt = strtotime((string)$pendingUser['verificationcodeexpiresutc']);
         if ($expiresAt === false || $expiresAt < time()) {
+            $this->auth->LogRegistrationAttempt($email, $pendingUser['username'] ?? null, false, 'Verification: code expired');
             $this->exitWithError(400, 'Invalid or expired verification code');
         }
 
         if (!hash_equals($this->normalizeVerificationCode((string)$pendingUser['verificationcode']), $code)) {
+            $this->auth->LogRegistrationAttempt($email, $pendingUser['username'] ?? null, false, 'Verification code incorrect');
             $this->exitWithError(400, 'Invalid or expired verification code');
         }
 
@@ -342,6 +362,7 @@ class AuthenticationController extends BaseController
         }
 
         if (!$this->canResendVerificationCode($pendingUser['verificationcodesentutc'] ?? null)) {
+            header('Retry-After: ' . $this->getResendRetryAfterSeconds($pendingUser['verificationcodesentutc'] ?? null));
             $this->exitWithError(429, 'Verification code resend limit exceeded');
         }
 
@@ -512,6 +533,21 @@ class AuthenticationController extends BaseController
 
         $cooldownSeconds = max(0, (int)($this->config['registration']['resend_cooldown_seconds'] ?? 300));
         return ($lastSent + $cooldownSeconds) <= time();
+    }
+
+    private function getResendRetryAfterSeconds(?string $lastSentUtc): int
+    {
+        if ($lastSentUtc === null || trim($lastSentUtc) === '') {
+            return 0;
+        }
+
+        $lastSent = strtotime($lastSentUtc);
+        if ($lastSent === false) {
+            return 0;
+        }
+
+        $cooldown = max(0, (int)($this->config['registration']['resend_cooldown_seconds'] ?? 300));
+        return max(0, ($lastSent + $cooldown) - time());
     }
 
     private function isRegistrationIpRateLimited(): bool

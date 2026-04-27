@@ -8,6 +8,16 @@
 RewriteEngine On
 
 # ---------------------------------------------------------------------------
+# HTTPS enforcement
+#
+# Redirect all HTTP traffic to HTTPS. Remove this block if your server
+# terminates TLS upstream (load balancer, reverse proxy, etc.).
+# ---------------------------------------------------------------------------
+
+RewriteCond %{HTTPS} off
+RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+# ---------------------------------------------------------------------------
 # Environment
 #
 # Sets the application environment. Use 'development' locally for verbose

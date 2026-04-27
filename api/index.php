@@ -200,13 +200,16 @@ if (($config['logging']['enabled'] ?? true) === true) {
         $probability = max(0, min(100, (int)($purgeConfig['probability'] ?? 1)));
 
         if ($probability > 0) {
-            register_shutdown_function(function () use ($logger, $keepDays, $probability): void {
+            register_shutdown_function(function () use ($logger, $keepDays, $probability, $config): void {
                 if (random_int(1, 100) <= $probability) {
                     // Flush response to client before running cleanup (FPM only)
                     if (function_exists('fastcgi_finish_request')) {
                         fastcgi_finish_request();
                     }
                     $logger->PurgeLogs($keepDays);
+
+                    require_once __DIR__ . '/repositories/authenticationRepository.php';
+                    (new AuthenticationRepository($config))->PurgeAttempts($keepDays);
                 }
             });
         }

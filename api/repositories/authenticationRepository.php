@@ -415,6 +415,40 @@ class AuthenticationRepository extends BaseRepository
         return $stmt->execute(['minutes' => $minutes, 'userid' => $userid]);
     }
 
+    public function GetRecentVerificationFailureCountByEmail(string $email, int $windowMinutes): int
+    {
+        $cutoff = (new DateTimeImmutable())->modify("-{$windowMinutes} minutes")->format('Y-m-d H:i:s');
+
+        $stmt = $this->db->prepare(
+            "Select Count(*) From registrationattempts
+              Where emailaddress = :emailaddress
+                And success = 0
+                And failreason Like 'Verification%'
+                And attempttime >= :cutoff"
+        );
+        $stmt->execute([
+            'emailaddress' => strtolower($email),
+            'cutoff'       => $cutoff
+        ]);
+
+        return (int)$stmt->fetchColumn();
+    }
+
+    public function PurgeAttempts(int $keepDays): void
+    {
+        try {
+            $cutoff = (new DateTimeImmutable())->modify("-{$keepDays} days")->format('Y-m-d H:i:s');
+
+            $stmt = $this->db->prepare("Delete From loginattempts Where attempttime < :cutoff");
+            $stmt->execute(['cutoff' => $cutoff]);
+
+            $stmt = $this->db->prepare("Delete From registrationattempts Where attempttime < :cutoff");
+            $stmt->execute(['cutoff' => $cutoff]);
+        } catch (Throwable $e) {
+            error_log('AuthenticationRepository::PurgeAttempts failed: ' . $e->getMessage());
+        }
+    }
+
     // Use only REMOTE_ADDR to avoid spoofed proxy headers in logs.
     private function getClientIP(): string {
         return trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));

@@ -24,8 +24,9 @@ return [
 
     'jwt' => [
         'secret'   => $secrets['jwt_secret'],
-        'issuer'   => 'list-api',
-        'audience' => 'list-api-client',
+        // Set issuer and audience to values that identify your application.
+        'issuer'   => 'my-api',
+        'audience' => 'my-api-client',
         'lifetime' => 3600,
 
         // When true, every authenticated request checks the database to confirm
@@ -91,6 +92,13 @@ return [
         // Prevent rapid-fire resends for the same pending account.
         'resend_cooldown_seconds' => 300,
 
+        // Maximum number of failed verification code submissions allowed per email
+        // within the window before further attempts are blocked.
+        'verification_throttle' => [
+            'max_attempts'   => 5,
+            'window_minutes' => 30
+        ],
+
         // Registration throttles are intentionally configurable so operators can
         // tighten or relax policy without code changes.
         'throttle' => [
@@ -104,7 +112,7 @@ return [
         // Basic PHP mail() configuration.
         'mail' => [
             'from_address' => 'no-reply@example.com',
-            'from_name' => 'List API',
+            'from_name' => 'My API',
             'verification_subject' => 'Verify your email address'
         ]
     ],
